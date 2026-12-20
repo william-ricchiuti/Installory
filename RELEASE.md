@@ -11,7 +11,10 @@ Listing changes for this version are in
 [docs/app-store-listing.md](docs/app-store-listing.md): the description drops
 the "AGENTS.md files Claude Code won't read" line and says up to 4 characters
 of a key are shown; the keyword `developer` becomes `secrets`. The website
-needs the same wording changes (a separate installory-website PR).
+already matches: checked on 2026-12-20, installory.app no longer says "never
+the value" or mentions AGENTS.md files Claude Code won't read, and its support
+and privacy pages say at most the first four characters of a key are shown.
+The privacy page is still labelled "for Installory 1.6.0".
 
 ### What's New (paste into App Store Connect)
 
