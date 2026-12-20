@@ -1,7 +1,7 @@
 # Installory architecture
 
 For engineers and reviewers. Describes the code on `main` in November 2026
-(1.6.1 in progress). User-facing features are in [README.md](../README.md).
+(1.6.1, the current App Store version). User-facing features are in [README.md](../README.md).
 
 ## Design rules
 

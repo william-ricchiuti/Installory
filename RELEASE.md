@@ -1,12 +1,11 @@
 # Installory releases
 
-## 1.6.1 (build 13) — in preparation
+## Shipped: 1.6.1 (build 13, 2026-11-24)
 
 Status: the nine fix PRs from the November 2026 review are merged to `main`
-(Installory#12 to #20) and the version is 1.6.1 (13). Not yet submitted.
-Owner steps: run the release checklist below with a signed distribution
-build, and do the VoiceOver pass before declaring VoiceOver in App Store
-Connect.
+(Installory#12 to #20), versioned 1.6.1 (13) in `project.yml` and
+`App/Info.plist`, and live on the Mac App Store since 2026-11-24. This is the
+current version.
 
 Listing changes for this version are in
 [docs/app-store-listing.md](docs/app-store-listing.md): the description drops
@@ -37,7 +36,7 @@ This update makes cleanup advice safer and the AI setup check more accurate.
 ## Shipped: 1.6.0 (build 12, 2026-10-09)
 
 Status: merged to `main` (PR #5), versioned 1.6.0 (12), approved and live on
-the Mac App Store since 2026-10-09. The signed, sandboxed home-folder check
+the Mac App Store from 2026-10-09 until 1.6.1 replaced it on 2026-11-24. The signed, sandboxed home-folder check
 was done on 2026-10-07 before submission.
 
 Website: installory.app was rebuilt for 1.6 and deployed on 2026-10-07
@@ -69,7 +68,7 @@ If you used Install History before, Installory may ask once for your home folder
 
 ---
 
-### App Review note (reuse for 1.6.1)
+### App Review note (1.6.0 and 1.6.1)
 
 Installory is a read-only inventory app with no networking code of its own. It scans only folders
 explicitly granted by the user through read-only security-scoped bookmarks. It
@@ -101,7 +100,7 @@ read-only access to and never modifies them.
 Reviewers can choose "Explore with Sample Data" during onboarding to evaluate
 the app without granting filesystem access.
 
-### Release checklist (used for 1.6.0; reuse for 1.6.1)
+### Release checklist (used for 1.6.0 and 1.6.1)
 
 1. Done: version `1.6.1`, build `13` in `project.yml` and `App/Info.plist`
    (build numbers cannot be reused; 1.6.0 used 12). Bundle identifier `app.installory.mac` and

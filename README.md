@@ -10,24 +10,24 @@ installed and changed, and what is safe to clean up. It reads Homebrew formulae
 and casks, pip, pipx, persistent uv tools, npm, Cargo, RubyGems, receipt-bearing
 Mac App Store apps, and your AI tools: Claude Code and opencode skills, agent
 CLIs, VS Code and Cursor extensions, and the MCP servers, instruction files and
-permission settings those tools use. It never changes anything, never runs a
-command, and never sends your data anywhere: it has no internet code of its
-own.
+permission settings those tools use. It never installs, removes or changes
+software, never runs a command, and never sends your data anywhere: it has no
+internet code of its own. The app itself only reads. When you want to clean
+up, it writes a script or prompt for you to review and run; nothing runs until
+you do.
 
 ![Installory inventory](files/screenshots/main-window.png)
 
 ## Capabilities
 
-The items marked *new* arrive in 1.6.0.
-
-- **Home checkup** *(new)*: four plain-English rows, each marked good, worth a
+- **Home checkup**: four plain-English rows, each marked good, worth a
   look, or not checked yet, with an at-a-glance grid below:
   - **Installed tools:** how many tools you have, duplicates, and items to review.
   - **AI tools:** what your AI assistants installed and how their setup looks.
   - **API keys:** API keys or passwords written in plain text in AI tool
     config files.
   - **Disk space:** size on disk and what is safe to free up.
-- **AI Setup audit** *(new)*: a read-only review of your AI coding setup.
+- **AI Setup audit**: a read-only review of your AI coding setup.
   - MCP servers declared in Claude Code, Claude Desktop, Cursor, VS Code, Codex
     and opencode, at user and project level. Flags the same server set up
     differently in different places, servers whose program is missing,
@@ -46,15 +46,15 @@ The items marked *new* arrive in 1.6.0.
   - Each finding has a plain-English explanation, a suggested fix, and an
     ask-your-agent prompt. Secret values are masked: you see the key name and
     file, and at most the first 4 characters of the value.
-- **Ask your AI assistant** *(new)*: from a package, a duplicate group, a
+- **Ask your AI assistant**: from a package, a duplicate group, a
   cleanup selection, or a finding, copy a ready-made prompt for Claude Code,
   Codex, or any assistant. Every prompt asks the agent to explain each command
   and wait for your OK. Paths under your home folder are shown as `~/…`.
   Installory only puts the text on your clipboard; it never sends it anywhere.
-- **Copy My Setup for My AI Assistant** *(new)*: copies a short summary of your
+- **Copy My Setup for My AI Assistant**: copies a short summary of your
   installed tools so your assistant's advice fits your Mac. Available from
   Home, the menu bar, and Settings.
-- **First-run guide** *(new)*: five steps. It asks for your home folder (read
+- **First-run guide**: five steps. It asks for your home folder (read
   only) and lists what Installory reads (package folders, AI tool settings,
   editor extensions) and which folders it doesn't open (Documents, Photos,
   Mail, browser data, passwords and keychain). That is a promise kept in code:
@@ -67,14 +67,15 @@ The items marked *new* arrive in 1.6.0.
 - **Removal-safety verdicts** (safe / remove with care / leave alone) per
   package, from reverse-dependency analysis, orphan detection, read-only and
   denylist status.
-- **Restore points and Move to Trash:** bulk cleanup captures a snapshot first
-  and offers a restore script; file-backed items can be moved to Trash instead
-  of removed.
+- **Restore points and Move to Trash in cleanup scripts:** before a bulk
+  cleanup, Installory saves a snapshot and offers a restore script. A cleanup
+  script can move file-backed items to the Trash instead of removing them.
+  You run these scripts yourself.
 - **Free-up-space bundle:** the safe, visible, removable packages with the most
   reclaimable space.
 - **Project workspaces:** stale local projects found in granted folders, sized
   and sorted by last activity. Never modified.
-- **Plain-language labels** *(new)*: Possibly Unused (was Review Candidates), Saved Setup
+- **Plain-language labels**: Possibly Unused (was Review Candidates), Saved Setup
   (was Baseline), Size on disk (was Measured payload), Install History, and
   "Runs first" / "Hidden by another copy" for duplicates on your PATH.
 - Unified List and sortable Table views with search by name, scope, or path.
@@ -89,7 +90,7 @@ The items marked *new* arrive in 1.6.0.
   and CSV, Markdown, JSON, and environment-report exports.
 - **Cleanup scripts you review and run yourself.** Single or bulk. Bulk cleanup
   snapshots first; single-package scripts follow the Always / Ask / Never
-  snapshot preference. *New:* every command runs inside a `( … )` subshell so
+  snapshot preference. Every command runs inside a `( … )` subshell so
   pasting a script cannot change or close your Terminal session, and each
   script sheet has a "How to run this" section.
 
@@ -99,6 +100,8 @@ The items marked *new* arrive in 1.6.0.
 
 - **Read-only scanning:** Installory never installs, removes, or changes software.
 - **No command execution:** production code contains no subprocess calls.
+  Cleanup, restore and reinstall scripts are text for you to review and run
+  yourself; Installory never runs them.
 - **No runtime network:** package descriptions are bundled with the app. Links
   in Settings open in your browser; the system rating prompt is the only thing
   the app itself may send.
@@ -200,7 +203,7 @@ are deliberate gaps.
 
 ## Release
 
-Notes for 1.6.0, the App Review
+Release notes for 1.6.1 (current) and earlier versions, the App Review
 note, and the archive checklist are in [RELEASE.md](RELEASE.md). Historical
 audits and implementation plans live in Git history rather than the working tree.
 
