@@ -230,6 +230,7 @@ struct SidebarView: View {
                         Image(systemName: coverageIcon(entry.status))
                             .foregroundStyle(coverageColor(entry.status))
                             .imageScale(.small)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(entry.manager.displayName)
                                 .font(.caption)
@@ -238,6 +239,10 @@ struct SidebarView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
+                        // On the text only, so VoiceOver can still reach the
+                        // Add Folder menu in the same row.
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(entry.manager.displayName): \(coverageDetail(entry.status))")
                         Spacer(minLength: 0)
                         if entry.status.isAccessNeeded {
                             addFolderMenu {
@@ -249,7 +254,6 @@ struct SidebarView: View {
                     }
                     .selectionDisabled()
                     .help(coverageDetail(entry.status))
-                    .accessibilityLabel("\(entry.manager.displayName): \(coverageDetail(entry.status))")
                 }
             }
         }

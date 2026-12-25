@@ -10,6 +10,7 @@ import SwiftUI
 struct CleanupScriptSheetView: View {
     let result: CleanupResult
     @State private var restoreSaveError: String?
+    @State private var copiedRestoreScript = false
 
     var body: some View {
         ScriptSheetView(
@@ -60,9 +61,14 @@ struct CleanupScriptSheetView: View {
                 .background(Color.secondary.opacity(0.06))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 HStack {
-                    Button("Copy Restore Script") {
+                    Button(copiedRestoreScript ? "Copied" : "Copy Restore Script") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(result.restoreScript.scriptText, forType: .string)
+                        copiedRestoreScript = true
+                        AccessibilityNotification.Announcement("Restore script copied").post()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            copiedRestoreScript = false
+                        }
                     }
                     Button("Save Restore Script\u{2026}") {
                         Task { await saveRestoreScript() }

@@ -438,6 +438,7 @@ struct PackageDetailView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(cmd, forType: .string)
                         copiedCommand = true
+                        AccessibilityNotification.Announcement("Command copied").post()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                             copiedCommand = false
                         }

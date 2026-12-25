@@ -107,6 +107,7 @@ struct ScriptSheetView<Warning: View>: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(scriptText, forType: .string)
                 copied = true
+                AccessibilityNotification.Announcement("Script copied").post()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     copied = false
                 }

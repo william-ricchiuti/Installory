@@ -354,6 +354,11 @@ private struct FilePathRow: View {
             .font(.caption)
             .disabled(coordinator.isDemoMode || revealFailed)
             .help(coordinator.isDemoMode ? "Sample files aren't on this Mac" : "Show this file in Finder")
+            .accessibilityLabel(
+                revealFailed
+                    ? "\(url.lastPathComponent) is not available in Finder"
+                    : "Reveal \(url.lastPathComponent) in Finder"
+            )
         }
         .accessibilityElement(children: .contain)
     }
@@ -459,6 +464,8 @@ private struct ServerEntryRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
+                    // Long commands are cut in the middle; the tooltip has it all.
+                    .help(AISetupPresentation.runDescription(entry))
             }
         }
         .accessibilityElement(children: .combine)
@@ -745,6 +752,7 @@ private struct PermissionProfileRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
+                    .help(command)
                     .padding(.leading, 26)
             }
         }

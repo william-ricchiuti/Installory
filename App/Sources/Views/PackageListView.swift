@@ -282,6 +282,14 @@ private struct PackageRowView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .help("Pinned — floats to the top of the list")
+                            .accessibilityLabel("Pinned")
+                    }
+                    if coordinator.isHidden(package.id) {
+                        Image(systemName: "eye.slash")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Hidden from the inventory list")
+                            .accessibilityLabel("Hidden")
                     }
                 }
                 Text(package.version)

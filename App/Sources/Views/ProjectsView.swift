@@ -91,6 +91,7 @@ private struct WorkspaceRow: View {
             .buttonStyle(.borderless)
             .font(.caption)
             .help("Reveal \(workspace.name) in Finder")
+            .accessibilityLabel("Reveal \(workspace.name) in Finder")
         }
         .padding(.vertical, 2)
     }

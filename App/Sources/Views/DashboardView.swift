@@ -316,6 +316,11 @@ private struct StatCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var accessibilityText: String {
+        guard let subtitle else { return "\(title), \(value)" }
+        return "\(title), \(value), \(subtitle)"
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 10) {
@@ -352,7 +357,7 @@ private struct StatCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(value)")
+        .accessibilityLabel(accessibilityText)
     }
 }
 
