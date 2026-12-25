@@ -275,14 +275,14 @@ build when:
   `getaddrinfo`, `socket(` and similar, or any form of `import` of Network,
   WebKit, CloudKit, MultipeerConnectivity and similar frameworks;
 - `Data(contentsOf:)`, `String(contentsOf:)` or `.lines` on a URL appears, all of
-  which accept a web address, outside the three files that read local files;
+  which accept a web address, outside the few files that read local files;
 - the app opens URLs or apps, or stores `NSWorkspace.shared` under another name
   (only methods called on it directly can be checked);
 - a file is deleted, moved, copied, linked, opened for writing or has its
   attributes changed, or a write happens outside the two files that save
   user-chosen exports (`AppCoordinator`, `ScriptSheetView`);
-- `bookmarkData(` is called anywhere but `FolderAccessManager`, or that file
-  loses `.securityScopeAllowOnlyReadAccess`;
+- `bookmarkData(` is called anywhere but `FolderAccessManager`, or without
+  `.securityScopeAllowOnlyReadAccess`;
 - `project.yml` or `Package.swift` adds a package other than GRDB, a plugin or a
   binary, turns off the hardened runtime, or sets entitlements through build
   settings;

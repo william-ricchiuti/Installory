@@ -26,10 +26,12 @@ ENTITLEMENTS="App/Installory.entitlements"
 WRITE_ALLOWED_FILES=(App/Sources/AppCoordinator.swift App/Sources/Views/ScriptSheetView.swift)
 
 # Files that may use `Data(contentsOf:)`, which also accepts a web address:
-# the one file reader, the bundled descriptions, and Open-panel imports.
+# the one file reader, the bundled descriptions, and files the user picks in an
+# Open panel.
 READ_ALLOWED_FILES=(
     Installory/Sources/InstalloryCore/Foundation/DirectoryAccessProvider.swift
     Installory/Sources/InstalloryCore/Descriptions/DescriptionStore.swift
+    Installory/Sources/InstalloryCore/Snapshots/SetupFile.swift
     App/Sources/AppCoordinator.swift
 )
 
@@ -396,16 +398,18 @@ project_entitlement_count="$(count_pattern '^[[:space:]]*com\.apple\.security\.'
 
 # --- Read-only bookmarks ---------------------------------------------------------
 # The entitlement authorizes explicit save-panel destinations, but every
-# persistent scanning bookmark must remain read-only: exactly one place creates
-# bookmarks, and it asks for read-only access.
-bookmark_sites="$(code_matches 'bookmarkData[[:space:]]*\(' | sed '/^$/d')"
-bookmark_count="$(printf '%s\n' "$bookmark_sites" | sed '/^$/d' | wc -l | tr -d ' ')"
-[ "$bookmark_count" -eq 1 ] || fail "Expected exactly one bookmarkData( call site, found $bookmark_count:
+# persistent scanning bookmark must remain read-only: only one file creates
+# bookmarks, and each call there asks for read-only access itself.
+reject_swift_pattern \
+    "A bookmark outside FolderAccessManager" \
+    'bookmarkData[[:space:]]*\(' \
+    App/Sources/FolderAccessManager.swift
+bookmark_sites="$(code_matches 'bookmarkData[[:space:]]*\(')"
+read_only_sites="$(code_matches 'bookmarkData[[:space:]]*\([[:space:]]*options:[[:space:]]*\[[^]]*\.securityScopeAllowOnlyReadAccess')"
+[ -n "$bookmark_sites" ] || fail "No bookmarkData( call found in App/Sources/FolderAccessManager.swift"
+[ "$(wc -l <<<"$bookmark_sites")" -eq "$(wc -l <<<"$read_only_sites")" ] && [ -n "$read_only_sites" ] || \
+    fail "Every bookmarkData( call must ask for .securityScopeAllowOnlyReadAccess:
 $bookmark_sites"
-grep -q '^App/Sources/FolderAccessManager.swift:' <<<"$bookmark_sites" || \
-    fail "bookmarkData( must only be called in App/Sources/FolderAccessManager.swift"
-matches_pattern '\.securityScopeAllowOnlyReadAccess' App/Sources/FolderAccessManager.swift || \
-    fail "Scanning bookmarks must retain securityScopeAllowOnlyReadAccess"
 
 if [ $SOURCE_ONLY -eq 1 ]; then
     echo "✓ Source rules pass for $REPO_ROOT"

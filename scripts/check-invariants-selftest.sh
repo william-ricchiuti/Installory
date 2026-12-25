@@ -194,6 +194,22 @@ bad_project "a second dependency of the Core package" Installory/Package.swift '
 bad_project "a dependency other than GRDB" Installory/Package.swift 's|groue/GRDB|someone/GRDB|'
 bad_project "write access in a bookmark" App/Sources/FolderAccessManager.swift 's|securityScopeAllowOnlyReadAccess|withSecurityScope|g'
 
+# A second bookmark call is fine when it is read-only, and refused when not.
+count=$((count + 2))
+cat >>"$TREE/App/Sources/FolderAccessManager.swift" <<'SWIFT'
+func again(url: URL) -> Data? {
+    try? url.bookmarkData(
+        options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
+    )
+}
+SWIFT
+run_check || report "refused, but harmless: a second read-only bookmark"
+cat >>"$TREE/App/Sources/FolderAccessManager.swift" <<'SWIFT'
+func writable(url: URL) -> Data? { try? url.bookmarkData(options: [.withSecurityScope]) }
+SWIFT
+if run_check; then report "not refused: a second bookmark with write access"; fi
+reset_tree
+
 touch "$TREE/App/Sources/helper.m"
 count=$((count + 1))
 if run_check; then report "not refused: an Objective-C file"; fi
