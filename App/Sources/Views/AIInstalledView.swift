@@ -130,6 +130,12 @@ struct AIInstalledView: View {
             } description: {
                 Text("Install history is on, but Installory can\u{2019}t read your home folder yet. Allow it under Install History in Settings \u{2192} Privacy.")
             }
+        } else if analysisEmptyState == .noResults, coordinator.isCollectingInstallHistory {
+            ContentUnavailableView {
+                Label("Reading Install History", systemImage: "arrow.triangle.2.circlepath")
+            } description: {
+                Text("Installory is still reading your install history. This list updates when it finishes.")
+            }
         } else {
             AnalysisEmptyStateView(
                 state: analysisEmptyState,
