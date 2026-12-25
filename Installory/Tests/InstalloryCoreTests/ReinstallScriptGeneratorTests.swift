@@ -560,6 +560,18 @@ struct ReinstallScriptGeneratorQualifierTests {
         #expect(!script.contains("/usr/local"))
     }
 
+    @Test("pipx tools whose name and folder are spelled differently come back", arguments: [
+        ("pre_commit", "pre-commit", "pipx install pre_commit==1.0.0"),
+        ("PyInstaller", "pyinstaller", "pipx install PyInstaller==1.0.0"),
+        ("pre_commit", "pre-commit_3", "pipx install pre_commit==1.0.0 --suffix=_3"),
+    ])
+    func pipxNormalisedNames(name: String, folder: String, command: String) {
+        let script = generator.generate(missing: [
+            makeMissing(manager: .pipx, name: name, version: "1.0.0", qualifier: "/Users/x/.local/pipx/venvs/\(folder)"),
+        ]).scriptText
+        #expect(lines(of: script).contains(command))
+    }
+
     @Test("B-02: agent CLI reinstall is a manual-review comment, never a command")
     func agentCliReinstallRequiresManualReview() {
         let script = generator.generate(missing: [

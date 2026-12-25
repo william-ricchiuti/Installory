@@ -871,10 +871,14 @@ enum PipxEnvironmentIdentity {
             return .manualReview
         }
         if environmentName == distributionName { return .base }
-        guard environmentName.hasPrefix(distributionName) else { return .manualReview }
-
-        let suffix = String(environmentName.dropFirst(distributionName.count))
-        return suffix.isEmpty ? .manualReview : .suffixed(suffix)
+        // pipx names the folder after the normalised name: `pre_commit` lives in
+        // `pre-commit`, `PyInstaller` in `pyinstaller`.
+        let normalizedName = PackageIdentity.normalizedName(distributionName, manager: .pipx)
+        if environmentName == normalizedName { return .base }
+        for base in [distributionName, normalizedName] where environmentName.hasPrefix(base) {
+            return .suffixed(String(environmentName.dropFirst(base.count)))
+        }
+        return .manualReview
     }
 
     private static func isSafeIdentityComponent(_ value: String) -> Bool {
