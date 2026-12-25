@@ -145,12 +145,11 @@ by Claude Code, Codex or opencode. Absence of evidence means "unknown", never
 "installed by you".
 
 Of a command line, only the install command itself is stored, with its time,
-folder, session ID and session title. A later run
-doesn't remove what an earlier one found, because AI tools delete old sessions;
-the exceptions are a package that was installed again, and a session that is
-still there but no longer supports the match. Migration v7 applies the first rule
-to history saved by older versions. The database overwrites deleted rows
-(`secure_delete`).
+folder, session ID and session title. A later run doesn't remove what an earlier
+one found, because AI tools delete old sessions; the exceptions are a package
+that was installed again, and a session that is still there but no longer
+supports the match. Migration v7 applies the first rule to history saved by
+older versions. The database overwrites deleted rows (`secure_delete`).
 
 ## AI Setup audit (`AgentConfig/`)
 
@@ -171,9 +170,10 @@ with a severity (info / warning / critical), a category (MCP servers,
 instructions, permissions, config files), a plain-English explanation and fix.
 Examples: a server defined differently in two places, a missing server program
 (looked up, without running anything, in the usual program folders listed in
-`AgentConfigAuditor.defaultBinaryDirectories`), remote servers, literal secrets, broken instruction-file symlinks,
-oversized instruction files, `AGENTS.md` not read by Claude Code, "run any
-command without asking" modes, broad allow rules, auto-running hooks.
+`AgentConfigAuditor.defaultBinaryDirectories`), remote servers, literal secrets,
+broken instruction-file symlinks, oversized instruction files, `AGENTS.md` not
+read by Claude Code, "run any command without asking" modes, broad allow rules,
+auto-running hooks.
 
 **Secret handling.** `SecretRedaction` (Foundation) is the one shared core
 for both AI tool settings and Install History: private keys, webhook URLs,

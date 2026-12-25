@@ -26,9 +26,10 @@ up, it writes a script for you to read and run yourself.
 ### Checks your AI setup
 
 - **MCP servers** in Claude Code, Claude Desktop, Cursor, VS Code, Codex,
-  opencode, Gemini CLI and Windsurf, for your account and per project. Points out the same server set up
-  differently in two places, servers whose program is missing, servers that
-  connect over the internet, and servers that are turned off.
+  opencode, Gemini CLI and Windsurf, for your account and per project. Points
+  out the same server set up differently in two places, servers whose program is
+  missing, servers that connect over the internet, and servers that are turned
+  off.
 - **API keys and passwords** written in plain text in those settings. You see
   the key's name and file, and at most the first 4 characters of its value. It
   recognizes common names and formats, so it can miss one, and it doesn't
@@ -72,7 +73,8 @@ for your AI assistant.
   up to five.
 - You get **a script to read and run yourself**. Installory never runs it. Save
   it and run it with `bash`, or use the Copy button and paste it into Terminal;
-  "How to run this" in the app shows both. If a step fails, the others still run and the script lists what failed.
+  "How to run this" in the app shows both. If a step fails, the others still run
+  and the script lists what failed.
 - A bigger cleanup saves a snapshot first and offers a script that reinstalls
   what it can.
 - **Ask your AI assistant** copies a ready-made prompt about a package, a
@@ -119,13 +121,13 @@ and it doesn't bring back a tool's settings or an agent skill.
 ### What it opens
 
 It asks for your home folder, read only, and separately for Homebrew's folder,
-which is usually outside it. In your home folder it opens package folders, AI tool
-settings and editor extensions, and it looks at names, dates and sizes in your
-other folders to find projects. In a project it reads AI settings, instruction
-files and the list of Python packages. It skips Documents, Desktop, Downloads,
-Pictures, Movies, Music, most of Library, cloud folders such as Dropbox and
-iCloud Drive, and folders that hold keys, such as `.ssh`. **If you keep projects in Documents or Desktop, add that folder
-yourself.**
+which is usually outside it. In your home folder it opens package folders, AI
+tool settings and editor extensions, and it looks at names, dates and sizes in
+your other folders to find projects. In a project it reads AI settings,
+instruction files and the list of Python packages. It skips Documents, Desktop,
+Downloads, Pictures, Movies, Music, most of Library, cloud folders such as
+Dropbox and iCloud Drive, and folders that hold keys, such as `.ssh`. **If you
+keep projects in Documents or Desktop, add that folder yourself.**
 
 macOS gives the app access to the whole home folder, so this is a rule in
 Installory's code, not a limit macOS enforces.
