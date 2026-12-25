@@ -199,12 +199,12 @@ public struct CodexLogCollector: Sendable {
         // Second pass: extract exec_command install commands. Lines without
         // the tool-call marker and a package-manager token are never decoded.
         var results: [InstalledByCodex] = []
-        var callIds: [String?] = []
-        var failedCalls: Set<String> = []
+        var calls: [(id: String?, isFollowed: Bool)] = []
+        var failedCalls: [String: CallFailure] = [:]
 
         UTF8LineReader.forEachLineBuffer(in: data) { buffer in
             guard results.count < maximumCodexInstallRecords else { return false }
-            if !results.isEmpty, let failed = Self.failedCallId(in: buffer) { failedCalls.insert(failed) }
+            if !results.isEmpty, let failed = Self.failedCall(in: buffer) { failedCalls[failed.id] = failed.failure }
             guard ProvenanceLinePrefilter.codexToolCall.mayContainInstall(buffer),
                   let rawLine = UTF8LineReader.decode(buffer) else { return true }
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -234,7 +234,7 @@ public struct CodexLogCollector: Sendable {
                     )
                     record.qualifierHints = [detection.qualifierHint]
                     results.append(record)
-                    callIds.append((payload["call_id"] ?? payload["id"]) as? String)
+                    calls.append(((payload["call_id"] ?? payload["id"]) as? String, detection.isFollowed))
                     if results.count == maximumCodexInstallRecords { break }
                 }
                 if results.count == maximumCodexInstallRecords { break }
@@ -242,16 +242,16 @@ public struct CodexLogCollector: Sendable {
             return results.count < maximumCodexInstallRecords
         }
 
-        // A call you refused, or whose command failed, installed nothing.
-        let kept = zip(results, callIds).filter { _, callId in
-            callId.map { !failedCalls.contains($0) } ?? true
+        let kept = zip(results, calls).filter { _, call in
+            guard let failure = call.id.flatMap({ failedCalls[$0] }) else { return true }
+            return !failure.meansNotInstalled(isFollowed: call.isFollowed)
         }
         return (kept.map(\.0), bytes.isWhole)
     }
 
     /// The call id of an output event that says the command was refused or
     /// ended with an error.
-    private static func failedCallId(in buffer: UnsafeRawBufferPointer) -> String? {
+    private static func failedCall(in buffer: UnsafeRawBufferPointer) -> (id: String, failure: CallFailure)? {
         guard ProvenanceLinePrefilter.contains(buffer, "call_output"),
               failureMarkers.contains(where: { ProvenanceLinePrefilter.contains(buffer, $0) }),
               let line = UTF8LineReader.decode(buffer),
@@ -259,32 +259,33 @@ public struct CodexLogCollector: Sendable {
               let payload = object["payload"] as? [String: Any],
               (payload["type"] as? String)?.hasSuffix("call_output") == true,
               let callId = payload["call_id"] as? String,
-              saysFailed(payload["output"]) else { return nil }
-        return callId
+              let failure = failure(in: payload["output"]) else { return nil }
+        return (callId, failure)
     }
 
     /// Reads the exit code Codex writes next to a command's output. Only the
     /// first one counts, because the output itself can hold any text.
-    static func saysFailed(_ output: Any?) -> Bool {
+    static func saysFailed(_ output: Any?) -> Bool { failure(in: output) != nil }
+
+    static func failure(in output: Any?) -> CallFailure? {
         if let object = output as? [String: Any] {
-            if object["success"] as? Bool == false { return true }
             if let metadata = object["metadata"] as? [String: Any], let code = metadata["exit_code"] as? Int {
-                return code != 0
+                return code == 0 ? nil : .endedWithError
             }
-            return saysFailed(object["content"])
+            return failure(in: object["content"]) ?? (object["success"] as? Bool == false ? .didNotRun : nil)
         }
         if let blocks = output as? [[String: Any]] {
-            return saysFailed(blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
+            return failure(in: blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
         }
-        guard let text = output as? String else { return false }
-        if text.hasPrefix("{"), let object = jsonObject(text), object["metadata"] != nil { return saysFailed(object) }
+        guard let text = output as? String else { return nil }
+        if text.hasPrefix("{"), let object = jsonObject(text), object["metadata"] != nil { return failure(in: object) }
         let start = String(text.prefix(600))
         if start.range(of: "rejected by user", options: .caseInsensitive) != nil
-            || start.hasPrefix("aborted") { return true }
+            || start.hasPrefix("aborted") { return .didNotRun }
         guard let expression = try? NSRegularExpression(pattern: #"(?:exited with code|Exit code:) (-?\d+)"#),
               let match = expression.firstMatch(in: start, range: NSRange(start.startIndex..., in: start)),
-              let range = Range(match.range(at: 1), in: start) else { return false }
-        return start[range] != "0"
+              let range = Range(match.range(at: 1), in: start) else { return nil }
+        return start[range] == "0" ? nil : .endedWithError
     }
 
     private static let failureMarkers = ["exited with code", "exit_code", "Exit code", "rejected", "aborted", "\"success\""]

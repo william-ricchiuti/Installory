@@ -92,12 +92,17 @@ public struct OpenCodeLogCollector: Sendable {
               let command = input["command"] as? String,
               !command.isEmpty else { return [] }
 
-        // A call you refused, or whose command failed, installed nothing.
-        guard state["status"] as? String != "error" else { return [] }
-        if let metadata = state["metadata"] as? [String: Any],
-           let exitCode = metadata["exit"] as? Int, exitCode != 0 { return [] }
+        var failure: CallFailure?
+        if state["status"] as? String == "error" {
+            failure = .didNotRun
+        } else if let metadata = state["metadata"] as? [String: Any],
+                  let exitCode = metadata["exit"] as? Int, exitCode != 0 {
+            failure = .endedWithError
+        }
 
-        return detector.detectInstallations(command).map { detection in
+        return detector.detectInstallations(command).filter { detection in
+            failure?.meansNotInstalled(isFollowed: detection.isFollowed) != true
+        }.map { detection in
             var record = InstalledByOpenCode(
                 packageName: detection.name,
                 manager: detection.manager,

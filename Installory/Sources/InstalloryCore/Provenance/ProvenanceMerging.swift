@@ -31,6 +31,20 @@ enum InstallMatchRules {
     }
 }
 
+/// Why an agent's command counts as failed.
+enum CallFailure {
+    /// It was refused or interrupted.
+    case didNotRun
+    /// It ran, and the last part of the line ended with an error.
+    case endedWithError
+
+    /// `brew install jq && jq . broken.json` installs jq and then fails, so an
+    /// error only rules out an install that nothing came after.
+    func meansNotInstalled(isFollowed: Bool) -> Bool {
+        self == .didNotRun || !isFollowed
+    }
+}
+
 /// Result of one aggregate provenance run.
 public struct ProvenanceCollectionOutcome: Sendable {
     public let evidence: [ProvenanceEvidence]

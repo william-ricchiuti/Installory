@@ -124,6 +124,9 @@ struct HistoryLogReadingTests {
             try db.execute(sql: "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT)")
             try db.execute(sql: "CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
             try db.execute(sql: "INSERT INTO session VALUES ('s1', '/tmp', 'T')")
+            try db.execute(sql: "INSERT INTO part VALUES ('later', 's1', 1600000000000, ?)", arguments: [
+                #"{"type":"tool","tool":"bash","state":{"status":"completed","metadata":{"exit":1},"input":{"command":"brew install bat && false"}}}"#,
+            ])
             for (id, state) in [
                 ("jq", #""status":"error","#),
                 ("fd", #""status":"completed","metadata":{"exit":1},"#),
@@ -135,7 +138,7 @@ struct HistoryLogReadingTests {
             }
         }
         let (records, report) = OpenCodeLogCollector(databasePath: url).collectWithReport()
-        #expect(records.map(\.packageName) == ["wget"])
+        #expect(records.map(\.packageName) == ["wget", "bat"])
         #expect(report.coveredSessionIds == ["s1"])
     }
 
@@ -151,5 +154,23 @@ struct HistoryLogReadingTests {
         let names = records.flatMap { InstallCommandDetector().detect($0.command).map(\.name) }
         #expect(names == ["jq", "fd"])
         #expect(records.map { $0.timestamp?.timeIntervalSince1970 } == [1_700_000_000, 1_700_000_002])
+    }
+
+    @Test("an error after the install doesn't take the credit away; a refusal does")
+    func laterCommandFails() {
+        func failed(_ id: String, _ text: String) -> String {
+            result(id, isError: true).replacingOccurrences(of: #""content":"text""#, with: #""content":"\#(text)""#)
+        }
+        let records = claude([
+            call("a", "brew install jq && jq . broken.json"), failed("a", "Exit code 5\\njq: parse error"),
+            call("b", "cd /tmp && brew install fd"), failed("b", "Exit code 1\\nError"),
+            call("c", "brew install eza && eza"), failed("c", "The user doesn't want to proceed with this tool use."),
+        ]).collect()
+        #expect(records.map(\.packageName) == ["jq"])
+
+        let run = #"{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"brew install jq && false\"}"}"#
+        func output(_ text: String) -> String { #"{"type":"function_call_output","call_id":"c1","output":"\#(text)"}"# }
+        #expect(codex([run, output("Process exited with code 1")]).count == 1)
+        #expect(codex([run, output("exec command rejected by user")]).isEmpty)
     }
 }

@@ -32,7 +32,13 @@ public struct InstallCommandDetector: Sendable {
         var results: [DetectedInstall] = []
         // `source .venv/bin/activate` changes where every later pip command installs.
         var activeEnvironment: InstallQualifierHint?
-        for invocation in invocations {
+        for (index, invocation) in invocations.enumerated() {
+            let firstOfThisCommand = results.count
+            defer {
+                if index < invocations.count - 1 {
+                    for found in firstOfThisCommand..<results.count { results[found].isFollowed = true }
+                }
+            }
             let tokens = droppingPrefixes(invocation)
             guard let first = tokens.first, !first.isDynamic else { continue }
             switch baseName(first.text) {
@@ -427,6 +433,9 @@ struct DetectedInstall: Sendable, Equatable {
     /// Only the install invocation itself, e.g. `brew install jq` out of
     /// `TOKEN=… curl … && brew install jq`. Not yet redacted.
     let command: String
+    /// True when more commands come after it on the same line, so an error at
+    /// the end of the line may not be about the install.
+    var isFollowed = false
 }
 
 enum InstallQualifierHint: Sendable, Hashable, Codable {

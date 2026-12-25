@@ -254,13 +254,12 @@ public struct ClaudeCodeLogCollector: Sendable {
         var projectPath = initialProjectPath
         var lastRawCwd: [UInt8] = []
         var pending: [PendingInstall] = []
-        var failedCalls: Set<String> = []
+        var failedCalls: [String: CallFailure] = [:]
         let subagentSessionId = Self.parentSessionId(ofSubagentLog: url).map { "\($0)/\(sessionIdFromFile)" }
 
         UTF8LineReader.forEachLineBuffer(in: data) { buffer in
-            // A call you refused, or whose command failed, installed nothing.
             if !pending.isEmpty, Self.mayReportFailure(buffer) {
-                failedCalls.formUnion(Self.failedCallIds(in: buffer))
+                failedCalls.merge(Self.failedCalls(in: buffer)) { first, _ in first }
             }
             guard pending.count < maximumClaudeInstallRecords else { return false }
             guard ProvenanceLinePrefilter.claudeToolCall.mayContainInstall(buffer) else {
@@ -307,6 +306,7 @@ public struct ClaudeCodeLogCollector: Sendable {
                         projectPath: projectPath,
                         command: detection.command,
                         qualifierHint: detection.qualifierHint,
+                        isFollowed: detection.isFollowed,
                         timestamp: timestamp
                     ))
                     if pending.count == maximumClaudeInstallRecords { break }
@@ -315,7 +315,9 @@ public struct ClaudeCodeLogCollector: Sendable {
             return pending.count < maximumClaudeInstallRecords
         }
 
-        pending.removeAll { install in install.callId.map(failedCalls.contains) ?? false }
+        pending.removeAll { install in
+            install.callId.flatMap { failedCalls[$0] }?.meansNotInstalled(isFollowed: install.isFollowed) ?? false
+        }
         guard !pending.isEmpty else { return ([], bytes.isWhole) }
 
         // Only sessions with installs pay for the first-user-message pass and
@@ -349,15 +351,22 @@ public struct ClaudeCodeLogCollector: Sendable {
     }
 
     /// Ids of the tool calls a `tool_result` event marks as refused or failed.
-    private static func failedCallIds(in buffer: UnsafeRawBufferPointer) -> [String] {
+    private static func failedCalls(in buffer: UnsafeRawBufferPointer) -> [String: CallFailure] {
         guard let line = UTF8LineReader.decode(buffer),
               let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
               let message = object["message"] as? [String: Any],
-              let blocks = message["content"] as? [[String: Any]] else { return [] }
-        return blocks.compactMap { block in
-            guard block["type"] as? String == "tool_result", block["is_error"] as? Bool == true else { return nil }
-            return block["tool_use_id"] as? String
+              let blocks = message["content"] as? [[String: Any]] else { return [:] }
+        var failed: [String: CallFailure] = [:]
+        for block in blocks {
+            guard block["type"] as? String == "tool_result", block["is_error"] as? Bool == true,
+                  let callId = block["tool_use_id"] as? String else { continue }
+            let text = block["content"] as? String
+                ?? (block["content"] as? [[String: Any]])?.first?["text"] as? String
+            // A command that ran and failed starts with its exit code; a
+            // refused one with a sentence.
+            failed[callId] = text?.hasPrefix("Exit code ") == true ? .endedWithError : .didNotRun
         }
+        return failed
     }
 
     private static let errorKeyCompact = Array(#""is_error":true"#.utf8)
@@ -505,6 +514,7 @@ private struct PendingInstall {
     let projectPath: String
     let command: String
     let qualifierHint: InstallQualifierHint?
+    let isFollowed: Bool
     let timestamp: Date?
 }
 
