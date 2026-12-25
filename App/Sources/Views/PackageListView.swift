@@ -371,7 +371,7 @@ private struct CleanupAnnotationView: View {
             if let date = package.installedAt {
                 Text(ageLabel(date: date, confidence: package.installedAtConfidence))
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }

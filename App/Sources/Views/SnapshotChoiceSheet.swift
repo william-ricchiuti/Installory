@@ -35,7 +35,7 @@ struct SnapshotChoiceSheet: View {
 
             Text("You can change this at any time in Installory › Settings…")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
 
             Divider()
 

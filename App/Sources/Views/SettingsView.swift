@@ -182,9 +182,14 @@ private struct PrivacyTab: View {
                     if coordinator.provenanceAccessGranted {
                         let homePath = UserHome.directory.path
                         let grantedPath = coordinator.folderAccess.grantedPath(forPrefix: homePath) ?? homePath
-                        Label("Access granted to \(grantedPath)", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.callout)
+                        Label {
+                            Text("Access granted to \(grantedPath)")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                        .font(.callout)
                         Button("Revoke Access", role: .destructive) {
                             coordinator.revokeProvenanceAccess()
                         }
@@ -192,11 +197,13 @@ private struct PrivacyTab: View {
                     } else {
                         // On but not running: say so plainly instead of
                         // looking active (common right after upgrading to 1.6).
-                        Label(
-                            "Paused: Installory needs read access to your home folder (\(UserHome.directory.path)) to trace installs.",
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .foregroundStyle(.orange)
+                        Label {
+                            Text("Paused: Installory needs read access to your home folder (\(UserHome.directory.path)) to trace installs.")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
                         .font(.callout)
                         Button("Grant read access\u{2026}") {
                             Task { await coordinator.requestProvenanceAccess() }

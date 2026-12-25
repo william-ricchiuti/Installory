@@ -191,7 +191,7 @@ struct DiskUsageView: View {
 
             Text("Sizes are measured from package files and can differ from Finder or Disk Utility. They are not a promise of space you\u{2019}ll get back.")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
     }

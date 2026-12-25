@@ -64,7 +64,7 @@ struct PackageDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(coordinator.descriptionStore.descriptionOrFallback(for: package))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -178,7 +178,7 @@ struct PackageDetailView: View {
             HStack {
                 Text("Notes are stored locally and travel with the package across rescans.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Button("Save Note") {
                     coordinator.setNote(noteDraft, for: package.id)
@@ -256,7 +256,7 @@ struct PackageDetailView: View {
                     .foregroundStyle(.secondary)
                 Text("Shell history may be truncated, or this package was installed before your history began.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -590,7 +590,7 @@ private struct ReverseDependencyNode: View {
             if !package.version.isEmpty {
                 Text(package.version)
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 1)

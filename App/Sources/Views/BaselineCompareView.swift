@@ -131,9 +131,14 @@ struct BaselineCompareView: View {
         @ViewBuilder rows: () -> some View
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: systemImage)
-                .font(.headline)
-                .foregroundStyle(color)
+            Label {
+                Text(title)
+                    .foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: systemImage)
+                    .foregroundStyle(color)
+            }
+            .font(.headline)
             VStack(alignment: .leading, spacing: 4) {
                 rows()
             }

@@ -144,9 +144,14 @@ struct SidebarView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(URL(fileURLWithPath: path).lastPathComponent)
                             .lineLimit(1)
-                        Text("Access lost — directory moved or revoked")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
+                            Text("Access lost — directory moved or revoked")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption)
                     }
                     Spacer(minLength: 0)
                     Button("Re-grant") {
@@ -164,7 +169,7 @@ struct SidebarView: View {
             if granted.isEmpty && stalePaths.isEmpty {
                 Text("No directories granted")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .selectionDisabled()
             } else {
                 ForEach(granted) { dir in
@@ -190,7 +195,7 @@ struct SidebarView: View {
             if coordinator.snapshots.isEmpty {
                 Text("No snapshots yet")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .selectionDisabled()
             } else {
                 ForEach(coordinator.snapshots) { snapshot in
@@ -230,7 +235,7 @@ struct SidebarView: View {
                                 .font(.caption)
                             Text(coverageDetail(entry.status))
                                 .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                         Spacer(minLength: 0)
@@ -337,7 +342,7 @@ struct SidebarView: View {
                 if let summary = coordinator.lastScanSummary(relativeTo: context.date) {
                     Text(summary)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

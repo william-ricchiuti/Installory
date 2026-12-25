@@ -203,7 +203,7 @@ private struct SkillRow: View {
                     } else if package.isMissingManifestAgentSkill {
                         Image(systemName: "doc.badge.ellipsis")
                             .font(.caption)
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(.orange)
                             .help("No SKILL.md manifest found")
                     }
                 }
@@ -224,7 +224,7 @@ private struct SkillRow: View {
             if let size = package.sizeBytes {
                 Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }

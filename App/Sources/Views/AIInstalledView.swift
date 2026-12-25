@@ -209,7 +209,7 @@ private struct AIInstalledPackageRow: View {
             if let ts = ctx.timestamp {
                 Text(ts, style: .date)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -226,7 +226,7 @@ struct AIBadge: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(Color.purple.opacity(0.15))
-            .foregroundStyle(Color.purple)
+            .foregroundStyle(.primary)
             .clipShape(Capsule())
             .accessibilityLabel("Evidence of an AI-assisted install")
             .accessibilityAddTraits(.isStaticText)

@@ -290,7 +290,7 @@ private struct SnapshotPackageRowView: View {
                     if !package.isExplicit {
                         Text("dependency")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -298,7 +298,7 @@ private struct SnapshotPackageRowView: View {
             if let qualifier = package.qualifier {
                 Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -326,7 +326,7 @@ private struct AddedPackageRowView: View {
                     if !package.isExplicit {
                         Text("dependency")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -334,7 +334,7 @@ private struct AddedPackageRowView: View {
             if let qualifier = package.qualifier {
                 Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -371,7 +371,7 @@ private struct VersionChangeRowView: View {
             if let qualifier = change.qualifier {
                 Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -437,7 +437,7 @@ private struct RestoreChecklistSheet: View {
             .foregroundStyle(.secondary)
             Text("\(missingPackages.count) package(s) not in current inventory")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 24)
         .padding(.top, 24)
@@ -478,7 +478,7 @@ private struct RestoreChecklistSheet: View {
                 if let qualifier = mp.package.qualifier {
                     Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }

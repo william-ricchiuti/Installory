@@ -52,7 +52,7 @@ struct AISetupView: View {
                 if let line = checkedLine(now: context.date) {
                     Text(line)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -279,7 +279,7 @@ private struct FindingRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(AISetupPresentation.severityTitle(finding.severity))
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(tint)
+                        .foregroundStyle(.secondary)
                     Text(finding.title)
                         .font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
@@ -298,7 +298,7 @@ private struct FindingRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {
                         Image(systemName: "lightbulb")
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(.orange)
                     }
                     .font(.callout)
                     .accessibilityLabel("Suggested fix: \(fix)")
@@ -485,15 +485,22 @@ private struct StatusChip: View {
     let help: String
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.medium))
-            .labelStyle(.titleAndIcon)
-            .foregroundStyle(tint)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(tint.opacity(0.12), in: Capsule())
-            .fixedSize()
-            .help(help)
+        // Color on the icon and background only: orange or red text on its own
+        // tint is hard to read in light mode.
+        Label {
+            Text(title)
+                .foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+        }
+        .font(.caption.weight(.medium))
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(tint.opacity(0.12), in: Capsule())
+        .fixedSize()
+        .help(help)
     }
 }
 
@@ -591,7 +598,7 @@ private struct PermissionsSection: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
                 title: "Permissions you've granted",
-                explanation: "What you've told your AI tools they may do without asking you first. Anything highlighted gives an agent a lot of freedom.",
+                explanation: "What you've told your AI tools they may do without asking you first. An orange triangle marks anything that gives an agent a lot of freedom.",
                 count: nil
             )
             if profiles.isEmpty {
@@ -758,8 +765,7 @@ private struct PermissionLine: View {
             Image(systemName: isRisky ? "exclamationmark.triangle.fill" : systemImage)
                 .foregroundStyle(isRisky ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         }
-        .font(.callout)
-        .foregroundStyle(isRisky ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+        .font(isRisky ? .callout.weight(.medium) : .callout)
         .accessibilityLabel(isRisky ? "Risky: \(text)" : text)
     }
 }
@@ -780,7 +786,7 @@ private struct UnreadableFilesNote: View {
             ForEach(files, id: \.path) { file in
                 Text("\(HomePathRedactor(homeDirectory: UserHome.directory).display(file.path)) \u{2014} \(reason(file.reason))")
                     .font(.caption.monospaced())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
