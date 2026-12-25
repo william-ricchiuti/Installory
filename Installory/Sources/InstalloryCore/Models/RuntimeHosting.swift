@@ -37,6 +37,7 @@ enum RuntimeHosting {
 
     private static let runtimeNames: Set<String> = [
         "node", "ruby", "pyenv", "rbenv", "nodenv", "nvm", "volta", "fnm", "asdf", "mise", "uv", "pipx",
+        "pnpm", "bun",
     ]
 
     private static func isRuntimeName(_ name: String) -> Bool {
@@ -126,7 +127,12 @@ enum RuntimeHosting {
         case "nodenv":
             return candidate.manager == .npm && location.contains("/.nodenv/versions/")
         case "nvm":
-            return candidate.manager == .npm && location.contains("/.nvm/versions/")
+            return candidate.manager == .npm
+                && (location.contains("/.nvm/versions/") || location.contains("/nvm/versions/"))
+        case "pnpm":
+            return candidate.manager == .npm && location.contains("/pnpm/global/")
+        case "bun":
+            return candidate.manager == .npm && location.contains("/.bun/install/global/")
         case "volta":
             return candidate.manager == .npm && location.contains("/.volta/")
         case "fnm":

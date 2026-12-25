@@ -44,9 +44,12 @@ extension [Package] {
     /// Brew and brewCask count as one manager — a formula and a cask of the same name
     /// are not a cross-manager duplicate. Multiple pip installs of the same package
     /// across different interpreters are also one manager and do not qualify.
+    ///
+    /// Rows for an AI tool's settings folder, an agent skill or an editor extension
+    /// don't count: `~/.cursor` next to the Cursor app is one install, not two.
     public func crossManagerDuplicates() -> [DuplicateGroup] {
         var byLowercasedName: [String: [Package]] = [:]
-        for pkg in self {
+        for pkg in self where pkg.manager.participatesInDependencyAnalysis {
             byLowercasedName[pkg.name.lowercased(), default: []].append(pkg)
         }
 

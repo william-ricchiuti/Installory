@@ -58,8 +58,38 @@ struct CrossManagerUseTests {
         ]
         for (library, user) in pairs {
             expectNotSafe(library, in: [library, user])
-            #expect(testVerdict(library, in: [library]).safety == .safe, "\(library.name) alone")
+            #expect(ReverseDependencyIndex(packages: [library, user]).hostedPackages(of: library) == [user])
+            // A database is never safe: it runs in the background.
+            let alone: RemovalSafety = library.name.hasPrefix("postgresql") ? .caution : .safe
+            #expect(testVerdict(library, in: [library]).safety == alone, "\(library.name) alone")
         }
+    }
+
+    @Test("pnpm, Bun and nvm are needed by the npm packages in their own folders", arguments: [
+        ("pnpm", "/Users/demo/Library/pnpm/global/5/node_modules"),
+        ("pnpm", "/Users/demo/.local/share/pnpm/global/5/node_modules"),
+        ("bun", "/Users/demo/.bun/install/global/node_modules"),
+        ("nvm", "/Users/demo/.nvm/versions/node/v22.1.0/lib/node_modules"),
+        ("nvm", "/Users/demo/.config/nvm/versions/node/v22.1.0/lib/node_modules"),
+    ])
+    func nodeToolsHostTheirGlobals(tool: String, folder: String) {
+        let formula = testRow(.brew, tool)
+        let inside = testRow(.npm, "vercel", folder)
+        let elsewhere = testRow(.npm, "vercel", "/opt/homebrew/lib/node_modules")
+        #expect(ReverseDependencyIndex(packages: [formula, inside, elsewhere]).hostedPackages(of: formula) == [inside])
+        #expect(testVerdict(formula, in: [formula, inside]).reasons.first?.contains("vercel (npm)") == true)
+    }
+
+    @Test("a settings folder, skill or extension with a package's name isn't a second copy of it")
+    func duplicatesIgnoreAgentRows() {
+        let cask = testRow(.brewCask, "cursor")
+        for other in [testRow(.agentCli, "Cursor", "/Users/demo/.cursor"), testRow(.agentSkill, "cursor"),
+                      testRow(.editorExtension, "cursor")] {
+            #expect([cask, other].crossManagerDuplicates().isEmpty)
+        }
+        let npm = testRow(.npm, "cursor", "/opt/homebrew/lib/node_modules")
+        let groups = [cask, npm, testRow(.agentCli, "cursor", "/Users/demo/.cursor")].crossManagerDuplicates()
+        #expect(groups.map(\.packages) == [[cask, npm]])
     }
 
     @Test("packagesNeeding combines dependents and hosted packages without repeats")
