@@ -135,7 +135,10 @@ private struct AISetupSections: View {
             FindingsSection(audit: audit)
             MCPServersSection(audit: audit)
             InstructionFilesSection(files: audit.instructionFiles)
-            PermissionsSection(profiles: audit.permissionProfiles)
+            PermissionsSection(
+                profiles: audit.permissionProfiles,
+                hasUnreadableFiles: !audit.unreadableFiles.isEmpty
+            )
             if !audit.unreadableFiles.isEmpty {
                 UnreadableFilesNote(files: audit.unreadableFiles)
             }
@@ -600,6 +603,16 @@ private struct InstructionFileRow: View {
 
 private struct PermissionsSection: View {
     let profiles: [PermissionProfile]
+    let hasUnreadableFiles: Bool
+
+    /// Says only what was checked. Never call the result safe: a tool that
+    /// isn't covered, or a file that couldn't be read, may allow a lot.
+    private var emptyText: String {
+        if hasUnreadableFiles {
+            return "Installory couldn\u{2019}t read some settings files, so it can\u{2019}t say what your AI tools may do without asking."
+        }
+        return "No permission settings found for Claude Code or Codex, so they use their own defaults. Installory doesn\u{2019}t check permissions for other tools. opencode, for example, runs most actions without asking unless you change its settings."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -610,8 +623,9 @@ private struct PermissionsSection: View {
             )
             if profiles.isEmpty {
                 Card {
-                    Text("No permission settings found. Your AI tools ask before doing anything risky, which is the safe default.")
+                    Text(emptyText)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(16)
                 }
             } else {
