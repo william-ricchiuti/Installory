@@ -25,6 +25,8 @@ extension [Package] {
     /// - it is not denylisted (defaults to `Denylist.default`)
     /// - no other package in the **same manager and qualifier** lists its name
     ///   in `dependencies`, and no other manager's package runs on it
+    /// - it isn't something whose use never shows in a package list: an app, a
+    ///   version manager or a project's own Python package
     ///
     /// The result is sorted by manager raw value, then name, for deterministic
     /// output. The input array is never mutated.
@@ -41,6 +43,7 @@ extension [Package] {
                     && pkg.isExplicit
                     && !pkg.isReadOnly
                     && !denylist.isDenylisted(pkg)
+                    && RemovalSafetyAnalysis.hiddenUseReason(for: pkg, denylist: denylist) == nil
                     && !index.isUsed(pkg)
             }
             .sorted {
