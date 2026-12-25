@@ -128,6 +128,10 @@ struct ScriptSafetyTests {
         #expect(lines(script).contains { $0.hasPrefix("/Users/x/.pyenv/versions/3.12.1/bin/python3.12 -m pip uninstall -y rich") })
         #expect(!protected.isRemovalScriptEligible(strategy: .uninstall))
         #expect(pyenv.isRemovalScriptEligible(strategy: .uninstall))
+
+        let uv = package(.pip, "rich", qualifier: "/Users/x/.local/share/uv/python/cpython-3.13.1-macos-aarch64-none/bin/python3.13")
+        #expect(!uv.isRemovalScriptEligible)
+        #expect(ScriptGenerator().removalCommand(for: uv)?.contains("uv's Python blocks pip") == true)
     }
 
     // MARK: - One failure doesn't stop the rest

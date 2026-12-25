@@ -501,7 +501,8 @@ public struct ScriptGenerator: Sendable {
         case .pip:
             let interpreter = pkg.qualifier ?? "python3"
             if Self.isProtectedPython(pkg.qualifier) {
-                return "# \(shellCommentText(pkg.name)): Homebrew's Python blocks pip from changing it (PEP 668), so this "
+                let owner = Self.isUvManagedPython(pkg.qualifier) ? "uv's Python" : "Homebrew's Python"
+                return "# \(shellCommentText(pkg.name)): \(owner) blocks pip from changing it (PEP 668), so this "
                     + "line is commented out. If you're sure, remove it with: "
                     + shellCommentText("\(shellArgument(interpreter)) -m pip uninstall --break-system-packages \(name)")
             }
@@ -607,14 +608,20 @@ public struct ScriptGenerator: Sendable {
         return folder.joined(separator: "/")
     }
 
-    /// Homebrew's Python formulae are marked EXTERNALLY-MANAGED (PEP 668), so
-    /// `pip uninstall` refuses to change them. Recognised by the interpreter
-    /// path (Homebrew `opt`/`Cellar` or anything under /opt/homebrew).
+    /// Homebrew's Python formulae and the Pythons uv downloads are marked
+    /// EXTERNALLY-MANAGED (PEP 668), so pip refuses to change them. Recognised by the
+    /// interpreter path (Homebrew `opt`/`Cellar`, anything under /opt/homebrew, or
+    /// uv's `python` folder).
     static func isProtectedPython(_ interpreter: String?) -> Bool {
         guard let path = interpreter else { return false }
         return path.hasPrefix("/opt/homebrew/")
             || path.contains("/Cellar/python@")
             || path.contains("/opt/python@")
+            || isUvManagedPython(path)
+    }
+
+    static func isUvManagedPython(_ interpreter: String?) -> Bool {
+        interpreter?.contains("/uv/python/") == true
     }
 
     private func sectionHeader(for manager: PackageManager) -> String {
