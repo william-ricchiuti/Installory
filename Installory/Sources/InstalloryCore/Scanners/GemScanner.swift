@@ -66,7 +66,7 @@ public struct GemScanner: PackageScanner, Sendable {
     private func specificationDirs() throws -> [URL] {
         let roots = try rubyGemsRoots()
         var candidates: [URL] = []
-        for root in roots {
+        for root in roots where !links.leadsIntoPersonalFolder(root) {
             try Task.checkCancellation()
             candidates.append(contentsOf: try specificationDirs(inGemsRoot: root))
         }
@@ -90,6 +90,10 @@ public struct GemScanner: PackageScanner, Sendable {
         return sortedResult
     }
 
+    private var links: PersonalFolderLinkCheck {
+        PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
+    }
+
     private func rubyGemsRoots() throws -> [URL] {
         let userGemHome = environment.gemHome(
             fallback: homeDirectory.appendingPathComponent(".gem/ruby")
@@ -109,10 +113,9 @@ public struct GemScanner: PackageScanner, Sendable {
             ".rbenv/versions", ".rvm/rubies", ".rubies",
             ".asdf/installs/ruby", ".local/share/mise/installs/ruby",
         ] {
-            let versions = denials.contents(
-                of: homeDirectory.appendingPathComponent(relative),
-                using: directoryAccess
-            )
+            let folder = homeDirectory.appendingPathComponent(relative)
+            guard !links.leadsIntoPersonalFolder(folder) else { continue }
+            let versions = denials.contents(of: folder, using: directoryAccess)
             try Task.checkCancellation()
             for version in versions {
                 try Task.checkCancellation()

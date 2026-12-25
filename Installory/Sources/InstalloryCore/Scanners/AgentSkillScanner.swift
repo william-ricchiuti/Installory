@@ -27,7 +27,9 @@ struct AgentSkillDiscovery {
             candidates.append(granted.appendingPathComponent(".agents/skills", isDirectory: true))
         }
 
-        return LinkedFolders.existing(candidates, directoryAccess: directoryAccess)
+        let allowed = PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
+            .withoutLinksToPersonalFolders(candidates, granted: grantedURLs)
+        return LinkedFolders.existing(allowed, directoryAccess: directoryAccess)
     }
 }
 

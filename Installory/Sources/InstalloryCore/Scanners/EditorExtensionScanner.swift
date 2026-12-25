@@ -8,6 +8,7 @@ import Foundation
 struct EditorExtensionDiscovery {
     static func extensionRoots(
         homeDirectory: URL,
+        grantedURLs: [URL] = [],
         directoryAccess: any DirectoryAccessProvider
     ) -> [URL] {
         var candidates: [URL] = []
@@ -15,7 +16,9 @@ struct EditorExtensionDiscovery {
             candidates.append(homeDirectory.appendingPathComponent(relative, isDirectory: true))
         }
 
-        return LinkedFolders.existing(candidates, directoryAccess: directoryAccess)
+        let allowed = PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
+            .withoutLinksToPersonalFolders(candidates, granted: grantedURLs)
+        return LinkedFolders.existing(allowed, directoryAccess: directoryAccess)
     }
 }
 
@@ -71,6 +74,7 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
     ) {
         let roots = EditorExtensionDiscovery.extensionRoots(
             homeDirectory: homeDirectory,
+            grantedURLs: grantedURLs,
             directoryAccess: directoryAccess
         )
         self.init(

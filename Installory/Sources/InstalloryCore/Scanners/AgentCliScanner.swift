@@ -39,7 +39,9 @@ struct AgentCliDiscovery {
             }
         }
 
-        return LinkedFolders.existing(candidates, directoryAccess: directoryAccess)
+        let allowed = PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
+            .withoutLinksToPersonalFolders(candidates, granted: grantedURLs)
+        return LinkedFolders.existing(allowed, directoryAccess: directoryAccess)
     }
 
     /// A granted folder is treated as a home directory only when it is the

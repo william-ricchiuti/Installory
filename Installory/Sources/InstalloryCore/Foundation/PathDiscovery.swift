@@ -120,7 +120,34 @@ struct PersonalFolderLinkCheck: Sendable {
         let resolved = directoryAccess.resolvingSymlinks(at: url)
         guard resolved.path != url.path,
               let target = personalFolder(containing: resolved) else { return false }
-        return target != personalFolder(containing: url)
+        guard target == personalFolder(containing: url) else { return true }
+        // Library holds a few tool folders next to Mail, Messages, browser data
+        // and iCloud Drive. A tool folder there doesn't open up the rest.
+        return target == "library" && libraryFolder(containing: resolved) != libraryFolder(containing: url)
+    }
+
+    /// Leaves out links into a personal folder, such as `~/.claude` kept in
+    /// `~/Documents/dotfiles`, unless the user allowed that place itself.
+    func withoutLinksToPersonalFolders(_ candidates: [URL], granted: [URL]) -> [URL] {
+        let allowed = granted.filter { personalFolder(containing: $0) != nil }.map(\.standardizedFileURL.pathComponents)
+        return candidates.filter { candidate in
+            guard leadsIntoPersonalFolder(candidate) else { return true }
+            let target = directoryAccess.resolvingSymlinks(at: candidate).standardizedFileURL.pathComponents
+            return allowed.contains { target.starts(with: $0) }
+        }
+    }
+
+    /// The part of `~/Library` that `url` is in: `pnpm`, or for the shared
+    /// parent folder one step more, `application support/fnm`.
+    private func libraryFolder(containing url: URL) -> [String] {
+        let path = url.standardizedFileURL.pathComponents
+        for home in [home, directoryAccess.resolvingSymlinks(at: home)] {
+            let homePath = home.standardizedFileURL.pathComponents
+            guard path.starts(with: homePath) else { continue }
+            let inside = path.dropFirst(homePath.count + 1).map { $0.lowercased() }
+            return Array(inside.prefix(inside.first == "application support" ? 2 : 1))
+        }
+        return []
     }
 
     /// The lowercased name of the personal folder that `url` is, or is inside.

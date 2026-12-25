@@ -302,7 +302,7 @@ public struct PythonInterpreterDiscovery: Sendable {
         let versions = pyenvRoot
             .appendingPathComponent("versions")
 
-        return realFoldersFirst(cancellableDirectoryContents(at: versions)).compactMap { versionRoot in
+        return versionFolders(in: versions).compactMap { versionRoot in
             guard !Task.isCancelled else { return nil }
             return Candidate(
                 executable: versionRoot.appendingPathComponent("bin/python"),
@@ -316,7 +316,7 @@ public struct PythonInterpreterDiscovery: Sendable {
     /// asdf and mise keep one Python per version folder, laid out like pyenv's.
     private func versionManagerCandidates() -> [Candidate] {
         [".asdf/installs/python", ".local/share/mise/installs/python"].flatMap { path in
-            realFoldersFirst(cancellableDirectoryContents(at: homeDirectory.appendingPathComponent(path)))
+            versionFolders(in: homeDirectory.appendingPathComponent(path))
                 .map { versionRoot in
                     Candidate(
                         executable: versionRoot.appendingPathComponent("bin/python"),
@@ -335,7 +335,7 @@ public struct PythonInterpreterDiscovery: Sendable {
         let root = environment.uvPythonInstallDirectory(
             fallback: homeDirectory.appendingPathComponent(".local/share/uv/python")
         )
-        return realFoldersFirst(cancellableDirectoryContents(at: root)).flatMap { versionRoot -> [Candidate] in
+        return versionFolders(in: root).flatMap { versionRoot -> [Candidate] in
             guard !Task.isCancelled else { return [] }
             let bin = versionRoot.appendingPathComponent("bin")
             return pythonExecutables(in: bin).sorted(by: Self.mostSpecificFirst).map {
@@ -521,6 +521,17 @@ public struct PythonInterpreterDiscovery: Sendable {
         let left = lhs.lastPathComponent
         let right = rhs.lastPathComponent
         return left.count == right.count ? left < right : left.count > right.count
+    }
+
+    /// A version manager's folders, one per Python. Links that lead into a
+    /// personal folder are left alone: `~/.pyenv/versions/web` can be a link to
+    /// an environment in Documents.
+    private func versionFolders(in root: URL) -> [URL] {
+        let links = PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
+        guard !links.leadsIntoPersonalFolder(root) else { return [] }
+        return realFoldersFirst(
+            cancellableDirectoryContents(at: root).filter { !links.leadsIntoPersonalFolder($0) }
+        )
     }
 
     /// Sorts version folders with links (`3.13` to `3.13.5`) after real ones,

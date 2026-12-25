@@ -140,11 +140,13 @@ public struct NpmScanner: PackageScanner, Sendable {
         // Bun keeps its globals and all their dependencies side by side; the
         // folder's own package.json names the ones the user asked for.
         let bun = homeDirectory.appendingPathComponent(".bun/install/global")
-        if !personalFolders.leadsIntoPersonalFolder(bun) {
+        let bunManifest = bun.appendingPathComponent("package.json")
+        if !personalFolders.leadsIntoPersonalFolder(bun),
+           !personalFolders.leadsIntoPersonalFolder(bunManifest) {
             roots.append(GlobalRoot(
                 nodeModules: bun.appendingPathComponent("node_modules"),
                 owner: .bun,
-                requestedNames: manifest(at: bun.appendingPathComponent("package.json"))
+                requestedNames: manifest(at: bunManifest)
                     .map { Set($0.dependencies) }
             ))
         }
