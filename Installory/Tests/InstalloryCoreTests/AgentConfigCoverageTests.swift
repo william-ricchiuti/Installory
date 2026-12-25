@@ -88,6 +88,19 @@ struct AgentConfigCoverageTests {
         #expect(result.literalSecretCount == 0)
     }
 
+    @Test("dotted keys inside nested tables can't build a tree too deep to read")
+    func deepInlineTables() {
+        let path = [String](repeating: "k", count: 32).joined(separator: ".")
+        var text = path + "="
+        for _ in 0..<31 { text += "{" + path + "=" }
+        text += "1" + String(repeating: "}", count: 31) + "\nmodel = \"x\"\n"
+        let result = MiniTOMLParser.parse(text)
+        #expect(result.issues == 1)
+        #expect(result.root["k"] == nil)
+        #expect(result.root["model"]?.stringValue == "x")
+        #expect(MiniTOMLParser.parse("a = { b.c = { d.e = 1 } }").issues == 0)
+    }
+
     @Test("ordinary settings with key-like names are not called keys")
     func ordinarySettings() {
         let result = audit([

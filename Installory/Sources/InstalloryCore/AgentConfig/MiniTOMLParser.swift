@@ -339,7 +339,9 @@ struct MiniTOMLParser {
             skipInlineWhitespace()
             guard consume("=") else { return nil }
             skipInlineWhitespace()
-            guard let value = parseValue(depth: depth + 1) else { return nil }
+            // Every dotted key is a level too: 32 tables of 32 keys each would
+            // build a tree deep enough to overflow the stack when it is read.
+            guard let value = parseValue(depth: depth + keys.count) else { return nil }
             Self.mutate(&table, steps: keys.dropLast().map { PathStep.key($0) }[...]) { inner in
                 inner[keys[keys.count - 1]] = value
             }
