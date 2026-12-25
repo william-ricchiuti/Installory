@@ -10,6 +10,9 @@ struct PackageDetailView: View {
     @State private var copiedCommand = false
     @State private var noteDraft = ""
     @State private var noteLoaded = false
+    /// Checked in a task, not in `body`: it resolves a folder grant and touches
+    /// the disk, and `body` runs on every keystroke in the note field.
+    @State private var installPathExists = false
 
     var body: some View {
         ScrollView {
@@ -37,12 +40,28 @@ struct PackageDetailView: View {
                 noteDraft = coordinator.note(for: package.id) ?? ""
             }
         }
+        // Checked again when a folder is allowed or removed, or a scan ends.
+        .task(id: installPathCheckKey) {
+            if let installPath = package.installPath {
+                installPathExists = coordinator.packageInstallPathExists(at: installPath)
+            } else {
+                installPathExists = false
+            }
+        }
         .onDisappear {
             // Selecting another package replaces this view (`.id(pkg.id)`),
             // which would drop an unsaved draft. Save it like Save Note does.
             guard noteLoaded else { return }
             coordinator.saveNoteDraftIfChanged(noteDraft, for: package.id)
         }
+    }
+
+    private var installPathCheckKey: String {
+        [
+            package.installPath?.path ?? "",
+            "\(coordinator.folderAccess.grantedPaths.count)",
+            "\(coordinator.isScanning)",
+        ].joined(separator: "|")
     }
 
     // MARK: - Sections
@@ -118,14 +137,15 @@ struct PackageDetailView: View {
                             .font(.system(.body, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
-                        let exists = coordinator.packageInstallPathExists(at: installPath)
                         Button("Reveal in Finder") {
                             coordinator.revealPackageInstallPath(at: installPath)
                         }
                         .buttonStyle(.borderless)
                         .font(.callout)
-                        .disabled(!exists)
-                        .help(exists ? "Open the install path in Finder" : "File no longer exists at this path")
+                        .disabled(!installPathExists)
+                        .help(installPathExists
+                            ? "Open the install path in Finder"
+                            : "Installory can\u{2019}t open this location. It may have moved, or its folder isn\u{2019}t allowed.")
                     }
                 }
             }
@@ -197,16 +217,27 @@ struct PackageDetailView: View {
                 .font(.headline)
 
             let directDependents = coordinator.reverseDependencyIndex.dependents(of: package)
-            if directDependents.isEmpty {
+            // Tools that run on this runtime (npm tools on Homebrew's node).
+            // The verdict counts them, so this section has to as well.
+            let hosted = coordinator.reverseDependencyIndex.hostedPackages(of: package)
+            if !hosted.isEmpty {
+                Text(hostedSummary(hosted))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if directDependents.isEmpty && hosted.isEmpty {
                 Text(Denylist.default.isDenylisted(package)
                     ? "Nothing installed here uses it directly. It\u{2019}s still on Installory\u{2019}s list of tools many others rely on, so leave it installed."
                     : "Nothing installed here uses it directly.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
+            } else if !directDependents.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(directDependents.count) installed package\(directDependents.count == 1 ? "" : "s") depend on it directly.")
+                    Text(directDependents.count == 1
+                        ? "1 installed package depends on it directly."
+                        : "\(directDependents.count) installed packages depend on it directly.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     ReverseDependencyTree(
@@ -216,6 +247,22 @@ struct PackageDetailView: View {
                 }
             }
         }
+    }
+
+    private func hostedSummary(_ hosted: [Package]) -> String {
+        let limit = 10
+        let shown = hosted.prefix(limit).map(\.name).joined(separator: ", ")
+        let more = hosted.count > limit ? " and \(hosted.count - limit) more" : ""
+        let lead = hosted.count == 1 ? "1 installed tool runs on it" : "\(hosted.count) installed tools run on it"
+        return "\(lead): \(shown)\(more)."
+    }
+
+    /// Everything that would be affected by removing the package: direct
+    /// dependents plus the tools that run on it, each counted once.
+    private var affectedPackageCount: Int {
+        let index = coordinator.reverseDependencyIndex
+        let ids = index.dependents(of: package).map(\.id) + index.hostedPackages(of: package).map(\.id)
+        return Set(ids).count
     }
 
     // MARK: - Provenance section
@@ -249,6 +296,10 @@ struct PackageDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            } else if coordinator.isScanning || coordinator.isCollectingInstallHistory {
+                Text("Installory is still reading your install history.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             } else {
                 // Provenance is on but no trace found for this package.
                 Text("No install trace found for this package.")
@@ -308,13 +359,16 @@ struct PackageDetailView: View {
            package.isRemovalScriptEligible(strategy: .trash) {
             return "Installory can only remove this by moving it to the Trash. Choose \u{201C}Move to Trash\u{201D} in Cleanup Mode to include it in a script."
         }
+        if Denylist.default.isDenylisted(package) {
+            return "Installory can\u{2019}t build a removal command for this. Many other tools rely on it, so leave it installed."
+        }
         return "Installory can\u{2019}t build a removal command for this. The note below explains how to remove it by hand."
     }
 
     private func removalPrompt(for agent: PromptAgent) -> AgentPrompt {
         coordinator.promptBuilder(for: agent).removalPrompt(
             for: package,
-            dependentsCount: coordinator.reverseDependencyIndex.dependents(of: package).count,
+            dependentsCount: affectedPackageCount,
             verdict: coordinator.removalSafety(for: package),
             installedBy: AgentPromptBuilder.installerLabel(
                 from: coordinator.provenanceByPackageId[package.id]
@@ -364,7 +418,7 @@ struct PackageDetailView: View {
 
     private func verdictLabel(_ safety: RemovalSafety) -> String {
         switch safety {
-        case .safe:       "Safe to remove"
+        case .safe:       "Probably fine to remove"
         case .caution:    "Remove with care"
         case .leaveAlone: "Leave this installed"
         }
@@ -419,7 +473,9 @@ struct PackageDetailView: View {
     @ViewBuilder
     private func rawCommandDisclosure(_ cmd: String) -> some View {
         if Denylist.default.isDenylisted(package) {
-            Text("Raw command hidden for safety. Use the script flow above.")
+            Text(package.isRemovalScriptEligible(strategy: coordinator.removalStrategy)
+                ? "Raw command hidden for safety. Use the script flow above."
+                : "Raw command hidden for safety.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

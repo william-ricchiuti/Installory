@@ -31,10 +31,11 @@ struct RemovalSafetyBadge: View {
         }
     }
 
-    /// Human-readable verdict, used for the tooltip and VoiceOver.
+    /// Human-readable verdict, used for the tooltip and VoiceOver. "Probably",
+    /// because Installory can't see other apps or scripts that use a package.
     static func label(for safety: RemovalSafety) -> String {
         switch safety {
-        case .safe:       "Safe to remove"
+        case .safe:       "Probably fine to remove"
         case .caution:    "Remove with care"
         case .leaveAlone: "Leave alone"
         }
