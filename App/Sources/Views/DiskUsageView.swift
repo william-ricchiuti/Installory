@@ -62,7 +62,7 @@ struct DiskUsageView: View {
                     ContentUnavailableView {
                         Label("0 Bytes Measured", systemImage: "shippingbox")
                     } description: {
-                        Text("Measured packages contain no logical file bytes. Unknown packages, if any, remain excluded.")
+                        Text("The packages Installory could measure take up no space. Any it couldn\u{2019}t measure are left out.")
                     }
                     .selectionDisabled()
                 }
@@ -88,14 +88,14 @@ struct DiskUsageView: View {
         return Section {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("Safe to free up", systemImage: "sparkles")
+                    Label("Could free up", systemImage: "sparkles")
                         .font(.headline)
                     Spacer(minLength: 12)
                     Text(byteLabel(bundle.totalReclaimableBytes))
                         .font(.title3.weight(.semibold))
                         .accessibilityLabel("Reclaimable, \(byteLabel(bundle.totalReclaimableBytes))")
                 }
-                Text("\(bundle.candidates.count) measured \(packageWord(bundle.candidates.count)) nothing depends on, ranked by age and size. Installory cannot detect usage, so review each before removing.")
+                Text(freeUpSpaceExplanation(bundle))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button {
@@ -121,7 +121,18 @@ struct DiskUsageView: View {
         }
     }
 
+    private func freeUpSpaceExplanation(_ bundle: FreeUpSpaceBundle) -> String {
+        if bundle.isEmpty {
+            return "No suggestions right now. Packages without a measured size aren\u{2019}t considered."
+        }
+        let count = bundle.candidates.count
+        let them = count == 1 ? "it" : "them"
+        return "\(count) \(packageWord(count)) to look at first. No other package Installory found depends on \(them). It can\u{2019}t tell whether you use \(them), so review before removing. There may be more in Possibly Unused."
+    }
+
     private func enterCleanupForFreeUpSpace(_ bundle: FreeUpSpaceBundle) {
+        // Search is shared by every list; an old one would hide the selection.
+        coordinator.searchQuery = ""
         coordinator.sidebarSelection = .all
         let eligibleIDs = bundle.candidates
             .map(\.package.id)
@@ -181,7 +192,7 @@ struct DiskUsageView: View {
 
             if summary.unknownPackageCount > 0 {
                 Label {
-                    Text("Totals exclude \(summary.unknownPackageCount) \(packageWord(summary.unknownPackageCount)) whose bounded size measurement was unavailable.")
+                    Text("Totals exclude \(summary.unknownPackageCount) \(packageWord(summary.unknownPackageCount)) whose size couldn\u{2019}t be measured.")
                 } icon: {
                     Image(systemName: "info.circle")
                 }
@@ -200,7 +211,7 @@ struct DiskUsageView: View {
         ContentUnavailableView {
             Label("Size Data Unavailable", systemImage: "chart.bar.xaxis")
         } description: {
-            Text("0 of \(coordinator.packages.count) packages measured. Bounded scans could not complete size measurement for \(summary.unknownPackageCount) \(packageWord(summary.unknownPackageCount)), so Installory will not present them as zero bytes.")
+            Text("0 of \(coordinator.packages.count) packages measured. Installory couldn\u{2019}t work out how much space they use.")
         }
     }
 
@@ -220,7 +231,7 @@ struct DiskUsageView: View {
             .accessibilityValue(managerAccessibilityValue(usage))
         }
         .chartYScale(domain: usages.map { $0.manager.displayName })
-        .chartXAxisLabel("Measured logical bytes")
+        .chartXAxisLabel("Size on disk (bytes)")
         .accessibilityLabel("Size on disk by package manager")
         .padding(.trailing, 130)
     }
