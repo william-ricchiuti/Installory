@@ -19,7 +19,7 @@ enum ExportText {
 
     // The lookahead leaves `ssh://name@` alone unless a password follows.
     private static let credentialPattern = try! NSRegularExpression(
-        pattern: #"([a-z][a-z0-9+.-]*://)(?!(?<=ssh://)[^\s/@:"']+@)[^\s/@"']+@"#,
+        pattern: #"([a-z][a-z0-9+.-]*://)(?!(?<=ssh://)[^\s/@:"']+@)[^\s/"'?#]+@"#,
         options: [.caseInsensitive]
     )
 

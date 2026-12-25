@@ -120,4 +120,29 @@ struct InstallCommandDetectorShapesTests {
         #expect(once.map(\.name) == twice.map(\.name))
         #expect(once.map(\.command) == twice.map(\.command))
     }
+
+    @Test("a version after a Git address stays; a sign-in in front of the host goes", arguments: [
+        ("uv tool install --from git+https://github.com/github/spec-kit.git@v1.2 specify-cli",
+         "uv tool install --from git+https://github.com/github/spec-kit.git@v1.2 specify-cli"),
+        ("uv tool install --from git+https://me:SECRETVALUE@github.com/a/b.git@v1 b",
+         "uv tool install --from 'git+https://[REDACTED]@github.com/a/b.git@v1' b"),
+        ("uv tool install --from git+ssh://git@github.com/a/b.git@v1 b",
+         "uv tool install --from git+ssh://git@github.com/a/b.git@v1 b"),
+        ("pip install -i https://me:SECRET/VAL@UE@pypi.example.com:8443/simple b",
+         "pip install -i 'https://[REDACTED]@pypi.example.com:8443/simple' b"),
+        ("pip install -i https://SECRET/VALUE@pypi.example.com/simple b",
+         "pip install -i 'https://[REDACTED]@pypi.example.com/simple' b"),
+    ])
+    func signInOrVersion(command: String, expected: String) {
+        let kept = InstallCommandDetector().detectInstallations(command).map(\.command)
+        #expect(kept.map { $0.replacingOccurrences(of: "'", with: "") } == [expected.replacingOccurrences(of: "'", with: "")])
+    }
+
+    @Test("deeply nested text in a log is given up on, not followed until the app crashes")
+    func deepNesting() async {
+        let hostile = "echo " + String(repeating: "$(\"", count: 100_000) + " && brew install jq"
+        // A thread like the ones collection runs on, with a small stack.
+        let found = await Task.detached { InstallCommandDetector().detect(hostile).count }.value
+        #expect(found == 0)
+    }
 }

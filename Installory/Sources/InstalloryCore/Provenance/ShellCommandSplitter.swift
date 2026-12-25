@@ -12,17 +12,39 @@ struct ShellToken: Sendable, Equatable {
     static func commandText(_ tokens: [ShellToken]) -> String {
         tokens.map { token in
             if token.isDynamic { return "…" }
-            var text = token.text
-            if let scheme = text.range(of: "://"),
-               let at = text.lastIndex(of: "@"), at > scheme.upperBound,
-               text[scheme.upperBound..<at] != "git" {
-                text.replaceSubrange(scheme.upperBound..<at, with: "[REDACTED]")
-            }
+            let text = maskingSignIn(in: token.text)
             let needsQuotes = text.isEmpty || text.contains { $0.isWhitespace || "\"'\\$`;&|<>()*?#".contains($0) }
             guard needsQuotes else { return text }
             return "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
         }
         .joined(separator: " ")
+    }
+
+    /// Hides the `user:password@` part of a web address. An `@` further on, as
+    /// in `git+https://github.com/owner/tool.git@v1.2`, names a version and stays,
+    /// unless what comes before it can't be a host name: then it may be a
+    /// password that holds a slash.
+    private static func maskingSignIn(in text: String) -> String {
+        guard let scheme = text.range(of: "://"), let lastAt = text.lastIndex(of: "@"),
+              lastAt > scheme.upperBound else { return text }
+        let rest = text[scheme.upperBound...]
+        let authority = rest.prefix { !"/?#".contains($0) }
+        let hostStart = authority.lastIndex(of: "@").map(authority.index(after:)) ?? authority.startIndex
+        var signIn = rest[..<lastAt]
+        if isHostName(authority[hostStart...]) {
+            guard hostStart > authority.startIndex else { return text }
+            signIn = authority[..<authority.index(before: hostStart)]
+        }
+        guard signIn != "git" else { return text }
+        return text.replacingCharacters(in: signIn.startIndex..<signIn.endIndex, with: "[REDACTED]")
+    }
+
+    /// `github.com` or `pypi.example.com:8443`.
+    private static func isHostName(_ text: Substring) -> Bool {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let host = parts.first, host.contains(".") else { return false }
+        return host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+            && (parts.count == 1 || (!parts[1].isEmpty && parts[1].allSatisfy(\.isNumber)))
     }
 }
 
@@ -215,7 +237,11 @@ struct ShellCommandSplitter {
     }
 
     /// Moves past a balanced `( … )`, honouring quotes and heredocs inside it.
-    private mutating func skipParentheses() -> Bool {
+    ///
+    /// Each level inside quotes is a nested call, so the depth is limited: a log
+    /// can hold any text, and thousands of levels would overflow the stack.
+    private mutating func skipParentheses(nesting: Int = 0) -> Bool {
+        guard nesting < 50 else { return false }
         var depth = 0
         while index < characters.count {
             switch characters[index] {
@@ -232,7 +258,7 @@ struct ShellCommandSplitter {
                         index += 2
                     } else if characters[index] == "$", peek() == "(" {
                         index += 1
-                        guard skipParentheses() else { return false }
+                        guard skipParentheses(nesting: nesting + 1) else { return false }
                     } else {
                         index += 1
                     }

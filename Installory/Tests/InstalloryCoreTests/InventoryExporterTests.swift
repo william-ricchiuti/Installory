@@ -140,6 +140,7 @@ struct InventoryExporterTests {
     func addressesWithoutCredentials() {
         let cases = [
             ("git+https://abc@github.com/x/y#1", "git+https://github.com/x/y#1"),
+            ("git+https://me:p@rt@github.com/x/y@v1", "git+https://github.com/x/y@v1"),
             ("git+ssh://git@github.com/x/y", "git+ssh://git@github.com/x/y"),
             ("git+ssh://git:pw@github.com/x/y", "git+ssh://github.com/x/y"),
             ("registry+https://github.com/rust-lang/crates.io-index", "registry+https://github.com/rust-lang/crates.io-index"),
