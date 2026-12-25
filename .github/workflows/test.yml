@@ -152,6 +152,8 @@ jobs:
             exit 1
           fi
 
+      # Without the test-coverage code Xcode otherwise adds here. That code writes
+      # files, and the check below looks at what the app itself can do.
       - name: Build app (Release)
         run: >-
           xcodebuild
@@ -162,6 +164,8 @@ jobs:
           -derivedDataPath "$RUNNER_TEMP/DerivedData"
           CODE_SIGNING_ALLOWED=NO
           CODE_SIGNING_REQUIRED=NO
+          CLANG_ENABLE_CODE_COVERAGE=NO
+          CLANG_COVERAGE_MAPPING=NO
           build
 
       # What the compiled app imports, links and embeds: no subprocess,
