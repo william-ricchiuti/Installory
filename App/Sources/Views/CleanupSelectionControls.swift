@@ -171,7 +171,7 @@ struct CleanupSelectionToggle: View {
     /// Tooltip / VoiceOver text for a row that can't be selected under `strategy`.
     static func ineligibleDescription(for package: Package, strategy: RemovalStrategy) -> String {
         if package.isReadOnly {
-            return "\(package.name) is a read-only system package and cannot be removed"
+            return PackageOwnerCopy.readOnlyTooltip(for: package)
         }
         if package.manager == .mas {
             return "\(package.name) must be removed manually from Applications"

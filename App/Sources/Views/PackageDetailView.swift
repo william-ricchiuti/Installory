@@ -166,7 +166,7 @@ struct PackageDetailView: View {
 
             if package.isReadOnly {
                 LabeledContent("") {
-                    Text("System (read-only)")
+                    Text(PackageOwnerCopy.readOnlyLabel(for: package))
                         .font(.caption)
                         .fontWeight(.medium)
                         .padding(.horizontal, 8)
@@ -233,7 +233,15 @@ struct PackageDetailView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if directDependents.isEmpty && hosted.isEmpty {
+            // An MCP server or a hook may start it.
+            let aiToolUse = coordinator.programsInUse.reason(for: package)
+            if let aiToolUse {
+                Text("\(aiToolUse).")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if directDependents.isEmpty && hosted.isEmpty && aiToolUse == nil {
                 Text(Denylist.default.isDenylisted(package)
                     ? "Nothing installed here uses it directly. It\u{2019}s still on Installory\u{2019}s list of tools many others rely on, so leave it installed."
                     : "Nothing installed here uses it directly.")
@@ -262,14 +270,6 @@ struct PackageDetailView: View {
         let more = hosted.count > limit ? " and \(hosted.count - limit) more" : ""
         let lead = hosted.count == 1 ? "1 installed tool runs on it" : "\(hosted.count) installed tools run on it"
         return "\(lead): \(shown)\(more)."
-    }
-
-    /// Everything that would be affected by removing the package: direct
-    /// dependents plus the tools that run on it, each counted once.
-    private var affectedPackageCount: Int {
-        let index = coordinator.reverseDependencyIndex
-        let ids = index.dependents(of: package).map(\.id) + index.hostedPackages(of: package).map(\.id)
-        return Set(ids).count
     }
 
     // MARK: - Provenance section
@@ -342,7 +342,7 @@ struct PackageDetailView: View {
             if package.isReadOnly {
                 removalMessage(
                     icon: "lock.fill",
-                    text: "This is a system package and cannot be removed."
+                    text: PackageOwnerCopy.readOnlyRemovalText(for: package)
                 )
             } else if package.manager == .mas {
                 removalMessage(
@@ -379,7 +379,8 @@ struct PackageDetailView: View {
     private func removalPrompt(for agent: PromptAgent) -> AgentPrompt {
         coordinator.promptBuilder(for: agent).removalPrompt(
             for: package,
-            dependentsCount: affectedPackageCount,
+            dependentsCount: coordinator.reverseDependencyIndex.dependents(of: package).count,
+            hostedCount: coordinator.reverseDependencyIndex.hostedPackages(of: package).count,
             verdict: coordinator.removalSafety(for: package),
             installedBy: AgentPromptBuilder.installerLabel(
                 from: coordinator.provenanceByPackageId[package.id]

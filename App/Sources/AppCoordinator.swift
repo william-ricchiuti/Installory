@@ -348,7 +348,11 @@ final class AppCoordinator {
     /// The latest AI setup audit (MCP servers, instruction files, agent
     /// permissions). In-memory only; recomputed on each scan when the home
     /// folder is granted. Values in it were masked at parse time.
-    private(set) var agentConfigAudit: AgentConfigAudit?
+    private(set) var agentConfigAudit: AgentConfigAudit? {
+        didSet { auditedProgramsInUse = ProgramsInUse(audit: agentConfigAudit) }
+    }
+    /// Built once per audit, not once per package. Read through `programsInUse`.
+    @ObservationIgnored private var auditedProgramsInUse = ProgramsInUse.none
     /// When `agentConfigAudit` was produced.
     private(set) var agentConfigAuditedAt: Date?
 
@@ -392,6 +396,12 @@ final class AppCoordinator {
     /// The audit to show, or nil when access was revoked or nothing has run.
     var aiSetupAudit: AgentConfigAudit? {
         aiSetupAccessGranted ? agentConfigAudit : nil
+    }
+
+    /// What the user's AI tools start (MCP servers, hooks), so those packages
+    /// are never called unused or fine to remove. Empty without an audit.
+    var programsInUse: ProgramsInUse {
+        aiSetupAudit == nil ? .none : auditedProgramsInUse
     }
 
     /// Warning and critical findings, for the sidebar badge.
@@ -634,7 +644,7 @@ final class AppCoordinator {
     /// Explicitly-installed packages that have no in-inventory dependents within
     /// their own package manager. See ``DependencyAnalysis`` for caveats.
     var orphanedPackages: [Package] {
-        inventoryDerivedCache.orphanedPackages(for: packages)
+        inventoryDerivedCache.orphanedPackages(for: packages, programsInUse: programsInUse)
     }
 
     /// Agent skills — `.agentSkill` packages across every discovered tool root.
@@ -654,7 +664,7 @@ final class AppCoordinator {
 
     /// Per-package removal-safety verdicts, keyed by package ID.
     var removalSafetyByPackageID: [String: RemovalSafetyVerdict] {
-        inventoryDerivedCache.removalSafety(for: packages)
+        inventoryDerivedCache.removalSafety(for: packages, programsInUse: programsInUse)
     }
 
     /// The removal-safety verdict for a single package.
@@ -687,6 +697,7 @@ final class AppCoordinator {
     var freeUpSpaceBundle: FreeUpSpaceBundle {
         inventoryDerivedCache.freeUpSpaceBundle(
             for: packages,
+            programsInUse: programsInUse,
             excludingPackageIDs: hiddenPackageIDs
         )
     }
@@ -723,6 +734,18 @@ final class AppCoordinator {
         if !isDemoMode, !provenanceAccessGranted {
             gaps.append(.homeFolderNotGranted)
         }
+        if !isDemoMode {
+            gaps += failedManagers.map { .other($0.0.displayName) }
+        }
+        // The bundle holds only the biggest few whose size is known. This counts
+        // all of them, so "nothing to free up" is only said when that is so.
+        let hidden = hiddenPackageIDs
+        let verdicts = removalSafetyByPackageID
+        let totalSafe = packages.lazy.filter { package in
+            verdicts[package.id]?.safety == .safe
+                && !hidden.contains(package.id)
+                && package.isRemovalScriptEligible(strategy: .uninstall)
+        }.count
         return CheckupInput(
             packageCount: packages.count,
             duplicateGroupCount: duplicateGroups.count,
@@ -734,6 +757,7 @@ final class AppCoordinator {
             unreadableSettingsFileCount: aiSetupAudit?.unreadableSettingsFileCount ?? 0,
             reclaimableBytes: bundle.totalReclaimableBytes,
             safeToRemoveCount: bundle.candidates.count,
+            totalSafeToRemoveCount: totalSafe,
             coverageGaps: gaps
         )
     }
@@ -2482,8 +2506,12 @@ final class AppCoordinator {
             )
         }.value
         guard !Task.isCancelled, session == sessionGeneration else { return }
+        let knownPrograms = programsInUse
         agentConfigAudit = audit
         agentConfigAuditedAt = Date()
+        // Something that looked unused a moment ago may turn out to run an MCP
+        // server or a hook, so go over what is ticked and shown again.
+        if programsInUse != knownPrograms { reconcileInventorySelections() }
     }
 
     private func partitionStatus(
