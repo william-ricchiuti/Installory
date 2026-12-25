@@ -7,8 +7,9 @@ one-line package summaries sourced from the following public APIs:
 
 **Source:** formulae.brew.sh (the official Homebrew formula/cask API)
 **Field used:** `desc` (formula) / `desc` (cask)
-**License:** Homebrew formula metadata is distributed under the
-  [BSD 2-Clause License](https://github.com/Homebrew/homebrew-core/blob/master/LICENSE.txt).
+**License:** BSD 2-Clause License; see `LICENSE.txt` in Homebrew/homebrew-core
+  and `LICENSE` in Homebrew/homebrew-cask, both copied into
+  `App/Resources/ThirdPartyNotices.txt`.
 
 ## PyPI
 
