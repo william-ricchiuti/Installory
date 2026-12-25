@@ -163,6 +163,28 @@ struct ScannerRealFoldersTests {
 
     // MARK: - Linked and refused folders
 
+    @Test("a linked .claude or .vscode folder is scanned and hides nothing else")
+    func linkedFolders() async throws {
+        let home = try TemporaryHome()
+        try home.addSkill("dotfiles/claude/skills/foo")
+        try home.link(".claude", to: "dotfiles/claude")
+        try home.addSkill(".agents/skills/bar")
+        try home.addExtension("disk/vscode/extensions", publisher: "golang", name: "go", version: "0.50.0")
+        try home.link(".vscode", to: "disk/vscode")
+        try home.addExtension(".cursor/extensions", publisher: "a", name: "b", version: "1.0.0")
+
+        let skills = try await AgentSkillScanner(homeDirectory: home.url).scan()
+        #expect(Set(skills.map(\.name)) == ["foo", "bar"])
+        #expect(skills.allSatisfy { $0.summary == "Does a thing" && $0.installPath != nil })
+        #expect(skills.first { $0.name == "foo" }?.installPath?.path
+            == home.url.appendingPathComponent(".claude/skills/foo").path)
+        let extensions = try await EditorExtensionScanner(homeDirectory: home.url).scan()
+        #expect(Set(extensions.map(\.name)) == ["golang.go", "a.b"])
+        let agents = try await AgentCliScanner(homeDirectory: home.url).scan()
+        #expect(Set(agents.map(\.name)) == ["claude", "cursor"])
+        #expect(agents.allSatisfy { $0.sizeBytes != nil })
+    }
+
     @Test("a linked skills folder is scanned once, under its real path")
     func linkedSkillsFolder() async throws {
         let home = try TemporaryHome()
@@ -191,6 +213,22 @@ struct ScannerRealFoldersTests {
         await #expect(throws: (any Error).self) {
             try await EditorExtensionScanner(homeDirectory: home.url, directoryAccess: all).scan()
         }
+    }
+
+    // MARK: - Agent tools
+
+    @Test("an agent's size leaves out skills and extensions, and Claude Code shows its version")
+    func agentSizeAndVersion() async throws {
+        let home = try TemporaryHome()
+        try home.write(".cursor/settings.json", "12345")
+        try home.write(".cursor/extensions/a.b-1.0.0/main.js", String(repeating: "x", count: 1_000))
+        try home.write(".claude/settings.json", "123")
+        try home.write(".local/share/claude/versions/2.1.50")
+        try home.link(".local/bin/claude", to: ".local/share/claude/versions/2.1.50")
+        let agents = try await AgentCliScanner(homeDirectory: home.url).scan()
+        #expect(agents.first { $0.name == "cursor" }?.sizeBytes == 5)
+        #expect(agents.first { $0.name == "claude" }?.version == "2.1.50")
+        #expect(agents.first { $0.name == "cursor" }?.version == "")
     }
 
     @Test("a linked SKILL.md is read, and a linked skill shows its description")

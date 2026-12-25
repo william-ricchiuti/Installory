@@ -39,17 +39,7 @@ struct AgentCliDiscovery {
             }
         }
 
-        var seen: Set<String> = []
-        var roots: [URL] = []
-        for candidate in candidates {
-            let standardized = candidate.standardizedFileURL
-            guard seen.insert(standardized.path).inserted else { continue }
-            guard directoryAccess.fileExists(at: standardized),
-                  let metadata = try? directoryAccess.metadata(at: standardized),
-                  metadata.kind == .directory else { continue }
-            roots.append(standardized)
-        }
-        return roots.sorted { $0.path < $1.path }
+        return LinkedFolders.existing(candidates, directoryAccess: directoryAccess)
     }
 
     /// A granted folder is treated as a home directory only when it is the
@@ -158,9 +148,7 @@ public struct AgentCliScanner: PackageScanner, Sendable {
         }
         for root in cliRoots {
             guard !Task.isCancelled else { return false }
-            guard directoryAccess.fileExists(at: root),
-                  let metadata = try? directoryAccess.metadata(at: root),
-                  metadata.kind == .directory else {
+            guard !LinkedFolders.existing([root], directoryAccess: directoryAccess).isEmpty else {
                 continue
             }
             return !Task.isCancelled
@@ -179,9 +167,16 @@ public struct AgentCliScanner: PackageScanner, Sendable {
         }
 
         let observationDate = now()
+        // Skills and editor extensions have rows of their own, so their bytes
+        // are left out here rather than counted twice.
+        let separatelyListed = Set(cliRoots.flatMap { root -> [String] in
+            let folder = directoryAccess.resolvingSymlinks(at: root).standardizedFileURL
+            return ["skills", "skill", "extensions"].map { folder.appendingPathComponent($0).path }
+        })
         var sizer = BoundedDirectorySizer(
             directoryAccess: directoryAccess,
-            limits: directorySizeLimits
+            limits: directorySizeLimits,
+            skipping: { separatelyListed.contains($0.standardizedFileURL.path) }
         )
         var packages: [Package] = []
 
@@ -191,7 +186,7 @@ public struct AgentCliScanner: PackageScanner, Sendable {
             guard !cliName.isEmpty else { continue }
 
             let measuredSize = try await sizer.measure(
-                [.tree(root)],
+                [.tree(directoryAccess.resolvingSymlinks(at: root).standardizedFileURL)],
                 constrainedTo: root
             ).sizeBytes
             let version = try? bestEffortVersion(for: root)
@@ -229,9 +224,23 @@ public struct AgentCliScanner: PackageScanner, Sendable {
         return ""
     }
 
-    /// Best-effort version: reads `package.json` (the `version` field) or a
-    /// plain `version` marker file in the config root, both bounded.
+    /// The version of Claude Code's own installer, which puts each version at
+    /// `~/.local/share/claude/versions/2.1.50` and links `~/.local/bin/claude`
+    /// to the one in use. Only the link is read.
+    private func nativeClaudeVersion(for root: URL) -> String? {
+        guard Self.cliName(for: root) == "claude" else { return nil }
+        let command = root.deletingLastPathComponent().appendingPathComponent(".local/bin/claude")
+        let target = directoryAccess.resolvingSymlinks(at: command).standardizedFileURL
+        guard target.pathComponents.suffix(3).dropLast() == ["claude", "versions"],
+              target.lastPathComponent.first?.isNumber == true else { return nil }
+        return target.lastPathComponent
+    }
+
+    /// Best-effort version: Claude Code's installed version, else `package.json`
+    /// (the `version` field) or a plain `version` marker file in the config
+    /// root, both bounded.
     private func bestEffortVersion(for root: URL) throws -> String? {
+        if let version = nativeClaudeVersion(for: root) { return version }
         let packageJSON = root.appendingPathComponent("package.json")
         if directoryAccess.fileExists(at: packageJSON),
            let data = try? boundedRegularFile(
@@ -272,7 +281,7 @@ public struct AgentCliScanner: PackageScanner, Sendable {
         let resolved = directoryAccess
             .resolvingSymlinks(at: standardized)
             .standardizedFileURL
-        guard Self.isContained(resolved, in: root) else {
+        guard Self.isContained(resolved, in: directoryAccess.resolvingSymlinks(at: root)) else {
             throw AgentCliScannerError.unsafePath(standardized)
         }
 
