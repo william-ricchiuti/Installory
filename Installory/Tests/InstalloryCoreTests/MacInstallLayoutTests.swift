@@ -385,4 +385,43 @@ struct MacInstallLayoutTests {
         let pandas = try #require(try await pip(access).first { $0.name == "pandas" })
         #expect(pandas.dependencies == ["numpy", "lxml"])
     }
+
+    // MARK: - uv tools
+
+    private func addUvTool(_ name: String, to b: inout Builder, dependency: Data? = nil) {
+        let root = "~/.local/share/uv/tools/\(name)"
+        b.addFile(at: url("\(root)/uv-receipt.toml"), data: Data("""
+        [tool]
+        requirements = [{ name = "\(name)" }]
+        entrypoints = [{ name = "\(name)", install-path = "/Users/demo/.local/bin/\(name)", from = "\(name)" }]
+        """.utf8))
+        b.addFile(at: url("\(root)/lib/python3.13/site-packages/\(name)-1.0.dist-info/METADATA"), data: metadata(name, "1.0"))
+        if let dependency {
+            b.addFile(at: url("\(root)/lib/python3.13/site-packages/dep-1.0.dist-info/METADATA"), data: dependency)
+        }
+    }
+
+    @Test("one broken uv tool folder doesn't hide the others")
+    func brokenUvTool() async throws {
+        let access = provider { b in
+            b.addDirectory(at: url("~/.local/share/uv/tools/black/lib"))
+            b.addSymlink(at: url("~/.local/share/uv/tools/linked"), target: url("/somewhere"))
+            addUvTool("ruff", to: &b, dependency: Data("no headers at all".utf8))
+        }
+        #expect(try await uv(access).scan().map(\.name) == ["ruff"])
+    }
+
+    @Test("removing the last uv tool empties the list; a folder that can't be read doesn't")
+    func lastUvToolRemoved() async throws {
+        let gone = provider { b in b.addDirectory(at: url("~/.local/share/uv/python")) }
+        #expect(await uv(gone).isAvailable())
+        #expect(try await uv(gone).scan().isEmpty)
+
+        let denied = provider { b in
+            b.addDirectory(at: url("~/.local/share/uv/python"))
+            b.makeUnreadable(at: url("~/.local/share/uv"))
+        }
+        #expect(await uv(denied).isAvailable() == false)
+        #expect(await uv(provider { $0.addDirectory(at: home) }).isAvailable() == false)
+    }
 }
