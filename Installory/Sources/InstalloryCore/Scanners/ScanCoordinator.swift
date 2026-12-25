@@ -79,7 +79,9 @@ public actor ScanCoordinator {
                                     guard await scanner.isAvailable() else {
                                         throw ScannerUnavailable(reason: scanner.unavailableReason)
                                     }
-                                    let found = try await scanner.scan()
+                                    let found = ScanCoordinator.keepingKnownIDs(
+                                        try await scanner.scan(), from: previous
+                                    )
                                     return found + ScanCoordinator.packagesToKeep(
                                         from: previous,
                                         afterFinding: found,
@@ -158,11 +160,54 @@ extension ScanCoordinator {
     /// clears the rest.
     public static let noLongerInstalledReason = "No longer on this Mac"
 
+    /// How long a package stays listed while its place can't be looked at.
+    nonisolated static let longestTimeUnseen: TimeInterval = 30 * 24 * 60 * 60
+
+    /// Gives a package the id it had before when only the id's spelling changed.
+    ///
+    /// Notes, pins and install history are stored under the id. A pip id names
+    /// the interpreter, and one interpreter has several names (`python3`,
+    /// `python3.13`); an npm id used to hold the name inside `package.json`
+    /// instead of the folder's. The package is recognized by where it is.
+    nonisolated static func keepingKnownIDs(
+        _ found: [Package],
+        from previous: [Package]
+    ) -> [Package] {
+        func place(_ package: Package) -> String? {
+            guard let path = package.installPath?.standardizedFileURL else { return nil }
+            switch package.manager {
+            case .npm:
+                return path.path
+            case .pip:
+                // The folder name holds the version, so it changes with updates.
+                return path.deletingLastPathComponent().path + "\n"
+                    + PackageIdentity.normalizedName(package.name, manager: .pip)
+            default:
+                return nil
+            }
+        }
+        var usedIDs = Set(found.map(\.id))
+        let known = Set(previous.map(\.id))
+        var formerIDs: [String: String] = [:]
+        for package in previous where !usedIDs.contains(package.id) {
+            if let place = place(package) { formerIDs[place] = package.id }
+        }
+        guard !formerIDs.isEmpty else { return found }
+        return found.map { package in
+            guard !known.contains(package.id), let place = place(package),
+                  let id = formerIDs[place], usedIDs.insert(id).inserted else { return package }
+            return package.withID(id)
+        }
+    }
+
     /// Last-known packages that a successful scan didn't find but can't rule
     /// out either, because the place they were installed couldn't be read.
+    /// A package not seen for ``longestTimeUnseen`` is let go: its folder was
+    /// most likely deleted, or its access removed for good.
     nonisolated static func packagesToKeep(
         from previous: [Package],
         afterFinding found: [Package],
+        now: Date = Date(),
         directoryAccess: any DirectoryAccessProvider
     ) -> [Package] {
         let foundIDs = Set(found.map(\.id))
@@ -173,6 +218,7 @@ extension ScanCoordinator {
             guard package.installPath != nil || package.qualifier?.hasPrefix("/") == true else {
                 return false
             }
+            guard now.timeIntervalSince(package.lastSeen) < longestTimeUnseen else { return false }
             return check.outcome(for: package) == .unknown
         }
     }
@@ -203,6 +249,18 @@ extension ScanCoordinator {
             return isPermissionDenied(underlying)
         }
         return false
+    }
+}
+
+private extension Package {
+    func withID(_ id: String) -> Package {
+        Package(
+            id: id, manager: manager, qualifier: qualifier, name: name, version: version,
+            installPath: installPath, installedAt: installedAt,
+            installedAtConfidence: installedAtConfidence, sizeBytes: sizeBytes,
+            isExplicit: isExplicit, isReadOnly: isReadOnly, dependencies: dependencies,
+            artifactPaths: artifactPaths, lastSeen: lastSeen, summary: summary
+        )
     }
 }
 
