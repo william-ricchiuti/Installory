@@ -5,14 +5,19 @@
 # Usage:
 #   scripts/check-invariants.sh                      # source and project checks
 #   scripts/check-invariants.sh --binary <App.app>   # also inspect a built app
+#   scripts/check-invariants.sh --source-root <dir>  # source, project.yml and
+#                                                    # Package.swift rules only,
+#                                                    # on another tree (used by
+#                                                    # check-invariants-selftest.sh)
 #
 # The source checks are pattern-based tripwires; the binary check looks at what
 # the compiled app actually imports, links and embeds, which source tricks
 # (typealiases, string-built class names, split lines) can't hide.
+#
+# Must run with macOS's own bash 3.2, awk, sed and grep.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$REPO_ROOT"
 
 SOURCE_DIRS=(Installory/Sources App/Sources)
 ENTITLEMENTS="App/Installory.entitlements"
@@ -20,9 +25,21 @@ ENTITLEMENTS="App/Installory.entitlements"
 # Files that may write: the app's own data folder and Save-panel destinations.
 WRITE_ALLOWED_FILES=(App/Sources/AppCoordinator.swift App/Sources/Views/ScriptSheetView.swift)
 
+# Files that may use `Data(contentsOf:)`, which also accepts a web address:
+# the one file reader, the bundled descriptions, and Open-panel imports.
+READ_ALLOWED_FILES=(
+    Installory/Sources/InstalloryCore/Foundation/DirectoryAccessProvider.swift
+    Installory/Sources/InstalloryCore/Descriptions/DescriptionStore.swift
+    App/Sources/AppCoordinator.swift
+)
+
 # Hosts allowed in URLs embedded in the built app (Settings links, the
 # repository link, and the Cargo registry index name the Cargo scanner reads).
 ALLOWED_URL_HOSTS=(installory.app github.com index.crates.io apple.com www.apple.com)
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/installory-invariants.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+CODE_INDEX="$WORK_DIR/code.txt"
 
 fail() {
     echo "✗ $*" >&2
@@ -33,32 +50,126 @@ require_file() {
     [ -f "$1" ] || fail "Required file is missing: $1"
 }
 
-# Prints matches of an extended regex in production Swift source, ignoring
-# comments: `// …` line comments and trailing comments, and `/* … */` blocks on
-# one line, are removed before the pattern is tested against the code that's
-# left. Keeps invariant documentation such as "No Process() calls" from
-# failing the check without implementing a full Swift lexer in shell.
-#   $1 pattern, $2… files or directories (default: all production source)
+# Writes the production code to $CODE_INDEX once, as "file<TAB>line<TAB>code",
+# with comments removed and the text inside string literals blanked. Code inside
+# a string's \( … ) is kept, because it runs. So "https://…" on a line doesn't
+# hide what follows it, and documentation such as "No Process() calls" doesn't
+# trip a rule. Not a full Swift lexer (regex literals aren't recognised); a file
+# that ends inside a comment or string is reported instead of trusted.
+build_code_index() {
+    local unreadable
+    # shellcheck disable=SC2016 # the awk program is meant to stay unexpanded
+    find "${SOURCE_DIRS[@]}" -type f -name '*.swift' -print0 \
+        | LC_ALL=C xargs -0 awk '
+            # The stack holds what the scanner is inside of:
+            #   I  an interpolation (paren[top] counts its open parentheses)
+            #   S  a string (hashes[top] = number of #, multi[top] = """)
+            #   C  a block comment (they nest)
+            # An empty stack is ordinary code.
+            function push(k) { top++; kind[top] = k; paren[top] = 0; hashes[top] = 0; multi[top] = 0 }
+            function finish() {
+                if (previous != "" && top > 0) print "UNREADABLE\t" previous
+                top = 0
+            }
+            FNR == 1 { finish(); previous = FILENAME }
+            {
+                rest = $0
+                code = ""
+                gsub(/\t/, " ", rest)
+                while (rest != "") {
+                    state = (top > 0) ? kind[top] : ""
+                    if (state == "C") {
+                        if (!match(rest, /\/\*|\*\//)) break
+                        token = substr(rest, RSTART, 2)
+                        rest = substr(rest, RSTART + 2)
+                        if (token == "/*") push("C"); else top--
+                    } else if (state == "S") {
+                        if (!match(rest, /["\\]/)) break
+                        token = substr(rest, RSTART, 1)
+                        rest = substr(rest, RSTART + 1)
+                        marks = substr("################", 1, hashes[top])
+                        if (token == "\\") {
+                            if (substr(rest, 1, hashes[top]) != marks) continue
+                            rest = substr(rest, hashes[top] + 1)
+                            if (substr(rest, 1, 1) == "(") { push("I"); code = code " (" }
+                            rest = substr(rest, 2)
+                        } else if (multi[top]) {
+                            if (substr(rest, 1, 2 + hashes[top]) != "\"\"" marks) continue
+                            rest = substr(rest, 3 + hashes[top])
+                            code = code "\""
+                            top--
+                        } else {
+                            if (substr(rest, 1, hashes[top]) != marks) continue
+                            rest = substr(rest, 1 + hashes[top])
+                            code = code "\""
+                            top--
+                        }
+                    } else {
+                        if (!match(rest, /#*"|\/\/|\/\*|[()]/)) { code = code rest; break }
+                        token = substr(rest, RSTART, RLENGTH)
+                        code = code substr(rest, 1, RSTART - 1)
+                        rest = substr(rest, RSTART + RLENGTH)
+                        if (token == "//") break
+                        if (token == "/*") { push("C"); code = code " "; continue }
+                        if (token == "(") { if (state == "I") paren[top]++; code = code "("; continue }
+                        if (token == ")") {
+                            code = code ")"
+                            if (state == "I") { if (paren[top] == 0) top--; else paren[top]-- }
+                            continue
+                        }
+                        push("S")
+                        hashes[top] = length(token) - 1
+                        code = code "\""
+                        if (substr(rest, 1, 2) == "\"\"") { multi[top] = 1; rest = substr(rest, 3) }
+                    }
+                }
+                # A one-line string cannot continue on the next line.
+                while (top > 0 && kind[top] == "S" && !multi[top]) top--
+                sub(/^ +/, "", code)
+                sub(/ +$/, "", code)
+                if (code != "") print FILENAME "\t" FNR "\t" code
+            }
+            END { finish() }' >"$CODE_INDEX"
+    unreadable="$(grep '^UNREADABLE' "$CODE_INDEX" || true)"
+    [ -z "$unreadable" ] || fail "These files end inside a comment or a string, so they can't be checked:
+$unreadable"
+    [ -s "$CODE_INDEX" ] || fail "No production Swift source found"
+}
+
+# Prints "file:line:code" for every match of an extended regex in production
+# code. A call split over lines is joined before matching: a line that starts
+# with "." or "(", or follows one ending in "(", "." or `import`, belongs to the
+# line before it.
 code_matches() {
-    local pattern="$1"
-    shift
-    local targets=("$@")
-    [ ${#targets[@]} -gt 0 ] || targets=("${SOURCE_DIRS[@]}")
     # The pattern travels through the environment: awk's -v would process its
     # backslash escapes and turn `\(` into a bare `(`.
     # shellcheck disable=SC2016 # the awk program is meant to stay unexpanded
-    find "${targets[@]}" -type f -name '*.swift' -print0 \
-        | INVARIANT_PATTERN="$pattern" xargs -0 awk '
-            BEGIN { pat = ENVIRON["INVARIANT_PATTERN"] }
-            {
-                code = $0
-                gsub(/\/\*[^*]*\*+([^\/*][^*]*\*+)*\//, "", code)   # one-line /* … */ blocks
-                sub(/[[:space:]]*\/\/.*$/, "", code)                  # line and trailing // comments
-                stripped = code
-                sub(/^[[:space:]]*/, "", stripped)
-                if (stripped ~ /^\*/ || stripped ~ /^\/\*/) next      # inside a multi-line block comment
-                if (code ~ pat) print FILENAME ":" FNR ":" $0
-            }'
+    INVARIANT_PATTERN="$1" LC_ALL=C awk -F '\t' '
+        function flush(    text, base, at, i) {
+            text = joined
+            base = 0
+            while (text != "" && match(text, pat)) {
+                # Report the line on which the match ends.
+                at = base + RSTART + RLENGTH - 1
+                for (i = parts; i > 1 && offset[i] >= at; i--) ;
+                print file ":" line[i] ":" piece[i]
+                base += RSTART + RLENGTH - 1
+                text = substr(text, RSTART + RLENGTH)
+            }
+            joined = ""
+            parts = 0
+        }
+        BEGIN { pat = ENVIRON["INVARIANT_PATTERN"] }
+        {
+            if ($1 != file || !(joined ~ /[(.]$/ || joined ~ /(^|[^A-Za-z0-9_])import$/ || $3 ~ /^[.(]/)) flush()
+            file = $1
+            parts++
+            offset[parts] = length(joined)
+            line[parts] = $2
+            piece[parts] = $3
+            joined = joined (joined ~ /import$/ ? " " : "") $3
+        }
+        END { flush() }' "$CODE_INDEX"
 }
 
 # Fails when `pattern` appears in production code outside `allowed` files.
@@ -67,10 +178,10 @@ reject_swift_pattern() {
     local label="$1"
     local pattern="$2"
     shift 2
-    local matches
+    local matches allowed
     matches="$(code_matches "$pattern")"
     for allowed in "$@"; do
-        matches="$(printf '%s\n' "$matches" | grep -v "^${allowed}:" || true)"
+        matches="$(printf '%s\n' "$matches" | grep -Fv "${allowed}:" || true)"
     done
     matches="$(printf '%s\n' "$matches" | sed '/^$/d')"
     if [ -n "$matches" ]; then
@@ -99,40 +210,49 @@ check_binary() {
     executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
     [ -f "$executable" ] || fail "App executable not found: $executable"
 
-    # 1. No subprocess, socket or URL-loading imports.
+    # Each tool must succeed and print something any Swift app has. Otherwise a
+    # tool that failed would look the same as "nothing forbidden found".
+    local imports="$WORK_DIR/imports.txt" libraries="$WORK_DIR/libraries.txt" texts="$WORK_DIR/strings.txt"
+    nm -u "$executable" | awk '{ print $NF }' >"$imports" || fail "nm could not read the built app"
+    grep -Eq '^_(swift_|objc_)' "$imports" || fail "nm listed no Swift or Objective-C imports; the check can't be trusted"
+    otool -L "$executable" >"$libraries" || fail "otool could not read the built app"
+    grep -q '/Foundation\.framework/' "$libraries" || fail "otool did not list Foundation; the check can't be trusted"
+    strings -a "$executable" >"$texts" || fail "strings could not read the built app"
+    [ -s "$texts" ] || fail "strings printed nothing; the check can't be trusted"
+
+    # 1. No subprocess, socket or URL-loading imports, and no C calls that
+    #    change files. (FileManager calls go through Objective-C messages and
+    #    don't show here; the source rules cover those.)
     local forbidden
     # shellcheck disable=SC2016 # literal $ in the regex
-    forbidden="$(nm -u "$executable" | grep -E '^_(posix_spawn|posix_spawnp|fork|vfork|execv|execve|execvp|execvP|execl|execle|execlp|system|popen|socket|connect|getaddrinfo|nw_[a-z_]+|CFStreamCreatePairWithSocket.*|CFSocketCreate.*|CFReadStreamCreateForHTTPRequest|dlopen)$|_OBJC_CLASS_\$_(NSTask|NSURLSession|NSURLConnection|NSURLSessionTask|WKWebView|NSAppleScript|NSUserScriptTask|NSUserUnixTask)$' || true)"
+    forbidden="$(grep -E '^_(posix_spawn|posix_spawnp|fork|vfork|execv|execve|execvp|execvP|execl|execle|execlp|system|popen|socket|connect|getaddrinfo|nw_[a-z_]+|CFStreamCreatePairWithSocket.*|CFSocketCreate.*|CFReadStreamCreateForHTTPRequest|dlopen|rename|renamex_np|truncate|ftruncate|copyfile|clonefile|chmod|fchmod|unlink|rmdir|fopen)$|_OBJC_CLASS_\$_(NSTask|NSURLSession|NSURLConnection|NSURLSessionTask|WKWebView|NSAppleScript|NSUserScriptTask|NSUserUnixTask|NSUserAppleScriptTask|NSUserAutomatorTask|OSAScript|NSXPCConnection|SMAppService|NSUbiquitousKeyValueStore|CKContainer|MCSession|AVPlayer)$' "$imports" || true)"
     [ -z "$forbidden" ] || fail "Forbidden imports in the built app:
 $forbidden"
 
     # 2. No networking or web frameworks linked.
     local linked
-    linked="$(otool -L "$executable" | grep -E '/(Network|WebKit|CFNetwork|NetworkExtension|SafariServices)\.framework/' || true)"
+    linked="$(grep -E '/(Network|WebKit|CFNetwork|NetworkExtension|SafariServices|CloudKit|MultipeerConnectivity|OSAKit|ServiceManagement|AVFoundation|AVKit)\.framework/' "$libraries" || true)"
     [ -z "$linked" ] || fail "Forbidden frameworks linked into the built app:
 $linked"
 
     # 3. Every embedded web address points at an allowed host.
-    local host bad=""
+    local host allowed ok bad=""
     while IFS= read -r host; do
         [ -n "$host" ] || continue
-        local ok=0
+        ok=0
         for allowed in "${ALLOWED_URL_HOSTS[@]}"; do
             [ "$host" = "$allowed" ] && ok=1
         done
         [ $ok -eq 1 ] || bad="$bad $host"
-    done < <(strings -a "$executable" | grep -oE 'https?://[A-Za-z0-9.-]+' | sed -E 's#^https?://##' | sort -u)
+    done < <(grep -aoE 'https?://[A-Za-z0-9.-]+' "$texts" | sed -E 's#^https?://##' | sort -u)
     [ -z "$bad" ] || fail "Unexpected web addresses in the built app:$bad"
 
     # 4. Entitlements. An unsigned build is only ad-hoc (linker) signed and
     #    carries none, so there is nothing to check. Anything that does carry
-    #    entitlements, or is signed with a real identity, must have the
-    #    approved ones and no network entitlement. Decisions use exit codes,
+    #    entitlements, or is signed with a real identity, must have
+    #    exactly the approved ones. Decisions use exit codes,
     #    not tool output: older plutil prints its errors on stdout.
-    local entitlements_file signature
-    entitlements_file="$(mktemp -t installory-entitlements)"
-    # shellcheck disable=SC2064 # expand the path now
-    trap "rm -f '$entitlements_file'" EXIT
+    local entitlements_file="$WORK_DIR/entitlements.plist" signature extra
     codesign -d --entitlements - --xml "$app" >"$entitlements_file" 2>/dev/null || : >"$entitlements_file"
     if [ -s "$entitlements_file" ] && plutil -lint -s "$entitlements_file" >/dev/null 2>&1; then
         for key in com.apple.security.app-sandbox com.apple.security.files.bookmarks.app-scope com.apple.security.files.user-selected.read-write; do
@@ -142,6 +262,13 @@ $linked"
         if grep -q 'com\.apple\.security\.network\.' "$entitlements_file"; then
             fail "Signed app has a network entitlement"
         fi
+        # Exactly the approved set. Xcode adds the application, team and beta
+        # identifiers when it signs, and get-task-allow for development builds.
+        extra="$(grep -oE 'com\.apple\.(security|developer|private)\.[A-Za-z0-9._-]+' "$entitlements_file" \
+            | sort -u \
+            | grep -vE '^com\.apple\.(security\.(app-sandbox|files\.bookmarks\.app-scope|files\.user-selected\.read-write|get-task-allow)|developer\.team-identifier)$' || true)"
+        [ -z "$extra" ] || fail "Signed app has entitlements nobody approved:
+$extra"
     elif signature="$(codesign -dv "$app" 2>&1)" && ! grep -q '^Signature=adhoc' <<<"$signature"; then
         # Captured first: grep -q closing a pipe early would fail codesign
         # with SIGPIPE under pipefail.
@@ -154,10 +281,24 @@ $linked"
 }
 
 BINARY_APP=""
-if [ "${1:-}" = "--binary" ]; then
-    [ -n "${2:-}" ] || fail "Usage: $0 --binary <App.app>"
-    BINARY_APP="$2"
-fi
+SOURCE_ONLY=0
+case "${1:-}" in
+    "") ;;
+    --binary)
+        [ -n "${2:-}" ] || fail "Usage: $0 --binary <App.app>"
+        case "$2" in
+            /*) BINARY_APP="$2" ;;
+            *) BINARY_APP="$PWD/$2" ;;
+        esac
+        ;;
+    --source-root)
+        [ -d "${2:-}" ] || fail "Usage: $0 --source-root <dir>"
+        REPO_ROOT="$(cd "$2" && pwd)"
+        SOURCE_ONLY=1
+        ;;
+    *) fail "Unknown option: $1" ;;
+esac
+cd "$REPO_ROOT"
 
 command -v grep >/dev/null 2>&1 || fail "grep is required"
 command -v find >/dev/null 2>&1 || fail "find is required"
@@ -168,36 +309,74 @@ for directory in "${SOURCE_DIRS[@]}"; do
     [ -d "$directory" ] || fail "Production source directory is missing: $directory"
 done
 
+# The rules below read Swift only, so other languages would go unchecked.
+other_code="$(find "${SOURCE_DIRS[@]}" -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.h' -o -name '*.s' -o -name '*.S' \))"
+[ -z "$other_code" ] || fail "Production code must be Swift:
+$other_code"
+
+build_code_index
+
+# Start of a name: not the middle of a longer one, and for plain C functions
+# not a method call either, unless the module name is spelled out.
+NAME='(^|[^[:alnum:]_])'
+C_FUNCTION='(^|[^[:alnum:]_.])((Darwin|Foundation|Glibc)\.)?'
+END='([^[:alnum:]_]|$)'
+
 # --- No subprocesses -------------------------------------------------------
 # Any use of the Process type (calls, `.init`, typealiases, split lines).
 reject_swift_pattern \
     "Process usage" \
-    '(^|[^[:alnum:]_.])(Foundation\.)?Process([^[:alnum:]_]|$)'
+    "(^|[^[:alnum:]_.])(Foundation\\.)?Process$END"
 reject_swift_pattern \
-    "Subprocess or dynamic-loading API" \
-    '(^|[^[:alnum:]_])(posix_spawnp?|NSTask|NSUserScriptTask|NSUserUnixTask|NSAppleScript|popen|dlopen|dlsym|NSClassFromString)([^[:alnum:]_]|$)|(^|[^[:alnum:]_.])(fork|vfork|execv|execve|execvp|system)[[:space:]]*\('
+    "Subprocess, automation or dynamic-loading API" \
+    "$NAME(posix_spawnp?|NSTask|NSUserScriptTask|NSUserUnixTask|NSUserAppleScriptTask|NSUserAutomatorTask|NSAppleScript|OSAScript|NSXPCConnection|xpc_connection_create[a-z_]*|SMAppService|SMLoginItemSetEnabled|popen|dlopen|dlsym|NSClassFromString|NSSelectorFromString|objc_getClass|objc_lookUpClass|objc_msgSend|_silgen_name|_extern)$END|$C_FUNCTION(fork|vfork|execv|execve|execvp|execvP|execl|execle|execlp|system)[[:space:]]*\\("
 
 # --- No networking ---------------------------------------------------------
 reject_swift_pattern \
     "Networking API usage" \
-    '(^|[^[:alnum:]_])(URLSession|URLRequest|URLProtocol|NWConnection|NWListener|NWBrowser|NWPathMonitor|NWParameters|NWEndpoint|NWProtocol[A-Za-z]*|CFNetwork|CFStream[A-Za-z]*|NSURLConnection|WKWebView|SFSafariViewController|getaddrinfo)([^[:alnum:]_]|$)|^[[:space:]]*import[[:space:]]+(Network|WebKit|SafariServices)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])socket[[:space:]]*\('
+    "$NAME(URLSession|URLRequest|URLProtocol|NWConnection|NWListener|NWBrowser|NWPathMonitor|NWParameters|NWEndpoint|NWProtocol[A-Za-z]*|nw_[a-z_]+|CFNetwork|CFStream[A-Za-z]*|CFSocket[A-Za-z]*|NSURLConnection|WKWebView|SFSafariViewController|AsyncImage|AVPlayer|AVURLAsset|NSUbiquitousKeyValueStore|NSSharingService|getaddrinfo|gethostbyname)$END|${NAME}import[[:space:]]+((class|struct|enum|protocol|func|var|let|typealias)[[:space:]]+)?(Network|NetworkExtension|WebKit|SafariServices|CFNetwork|CloudKit|MultipeerConnectivity|OSAKit|ServiceManagement|AVKit|AVFoundation|GameKit)$END|$C_FUNCTION(socket)[[:space:]]*\\(|${NAME}Darwin\\.connect[[:space:]]*\\("
 reject_swift_pattern \
-    "Opening URLs from code (use a SwiftUI Link the user clicks)" \
-    'NSWorkspace\.shared\.(open|openApplication)[[:space:]]*\(|(^|[^[:alnum:]_])openURL([^[:alnum:]_]|$)'
+    "Reading a URL that could be a web address (read files through DirectoryAccessProvider)" \
+    "$NAME(Data|NSData|String|NSString|NSImage|NSDictionary|NSArray|XMLParser|InputStream)(\\.init)?\\([[:space:]]*(contentsOf|url):|await[^;{]*\\.(lines|resourceBytes)$END" \
+    "${READ_ALLOWED_FILES[@]}"
+# Only a method called directly on NSWorkspace.shared can be checked, so
+# storing it under another name is refused too.
+reject_swift_pattern \
+    "Opening URLs from code (use a SwiftUI Link the user clicks), or passing NSWorkspace around" \
+    "NSWorkspace\\.shared\\.(open|openApplication|openFile|launchApplication|recycle|duplicate|setIcon|unmountAndEjectDevice)[[:space:]]*\\(|NSWorkspace\\.shared([^[:alnum:]_.]|\$)|NSWorkspace[[:space:]]*\\(|${NAME}openURL$END"
 
 # --- Read-only ---------------------------------------------------------------
 reject_swift_pattern \
     "File deletion, moves or attribute changes" \
-    '(^|[^[:alnum:]_])(removeItem|trashItem|moveItem|copyItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink|setAttributes|createFile|unlink|rmdir)[[:space:]]*\(|FileHandle\([[:space:]]*forWriting|FileHandle\([[:space:]]*forUpdating'
+    "$NAME(removeItem|trashItem|moveItem|copyItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink|setAttributes|setResourceValues?|createFile|unlink|rmdir)[[:space:]]*\\(|\\([[:space:]]*for(Writing|Updating)(To|AtPath)?:|$NAME(NSFileCoordinator|FileWrapper|OutputStream|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)$END|$C_FUNCTION(fopen|freopen|rename|renamex_np|ftruncate|copyfile|clonefile|chmod|fchmod|chown|mkdir|mkstemp|mkdtemp|symlink|unlinkat|setxattr|removexattr|utimes)[[:space:]]*\\(|${NAME}Darwin\\.(truncate|remove|link)[[:space:]]*\\("
 reject_swift_pattern \
     "File writes outside the app's data folder and Save-panel destinations" \
-    '(^|[^[:alnum:]_])createDirectory[[:space:]]*\(|\.write\([[:space:]]*to:' \
+    "${NAME}createDirectory[[:space:]]*\\(|\\.write\\([[:space:]]*(to|toFile|contentsOf):" \
     "${WRITE_ALLOWED_FILES[@]}"
 
 # --- Project and entitlements --------------------------------------------------
 require_file project.yml
-require_file "$ENTITLEMENTS"
-/usr/bin/plutil -lint "$ENTITLEMENTS" >/dev/null
+require_file Installory/Package.swift
+
+# The only package in the app target is the local one, and the only package
+# that one uses is GRDB.
+matches_pattern '^[[:space:]]*(-[[:space:]]*)?(url|github):' project.yml && \
+    fail "project.yml must not add remote packages"
+[ "$(sed -n '/^packages:/,/^[^[:space:]#]/p' project.yml | grep -Ec '^[[:space:]]+path:')" -eq 1 ] || \
+    fail "project.yml must declare exactly one package, the local Installory"
+[ "$(sed 's#^[[:space:]]*//.*##' Installory/Package.swift | grep -Eo '\.package\([[:space:]]*(url|path|name|id)?' | wc -l | tr -d ' ')" -eq 1 ] || \
+    fail "Installory/Package.swift must have exactly one package dependency"
+matches_pattern '\.package\(url: "https://github\.com/groue/GRDB\.swift"' Installory/Package.swift || \
+    fail "The one package dependency must be GRDB"
+matches_pattern '\.(plugin|binaryTarget|systemLibrary|macro|unsafeFlags)\(' Installory/Package.swift && \
+    fail "Installory/Package.swift must not add plugins, binaries, macros or unsafe flags"
+
+# Build settings can also grant entitlements or point at another file.
+matches_pattern 'ENABLE_(OUTGOING|INCOMING)_NETWORK|ENABLE_RESOURCE_ACCESS|ENABLE_FILE_ACCESS|ENABLE_USER_SELECTED_FILES|CODE_SIGN_ENTITLEMENTS|ENABLE_APP_SANDBOX' project.yml && \
+    fail "project.yml must not set entitlements through build settings"
+[ "$(count_pattern 'ENABLE_HARDENED_RUNTIME:' project.yml)" -eq 1 ] && \
+    matches_pattern '^[[:space:]]*ENABLE_HARDENED_RUNTIME:[[:space:]]*YES[[:space:]]*$' project.yml || \
+    fail "project.yml must set ENABLE_HARDENED_RUNTIME: YES, once"
 
 expected_entitlements=(
     com.apple.security.app-sandbox
@@ -206,17 +385,10 @@ expected_entitlements=(
 )
 
 for key in "${expected_entitlements[@]}"; do
-    value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$ENTITLEMENTS" 2>/dev/null || true)"
-    [ "$value" = "true" ] || fail "Entitlement '$key' must exist and equal true"
-
     escaped_key="${key//./\\.}"
     matches_pattern "^[[:space:]]*${escaped_key}:[[:space:]]*true[[:space:]]*$" project.yml || \
         fail "project.yml must declare entitlement '$key: true'"
 done
-
-entitlement_count="$(/usr/bin/plutil -p "$ENTITLEMENTS" | /usr/bin/grep -c ' => ')"
-[ "$entitlement_count" -eq "${#expected_entitlements[@]}" ] || \
-    fail "Entitlements changed: expected exactly ${#expected_entitlements[@]} approved keys, found $entitlement_count"
 
 project_entitlement_count="$(count_pattern '^[[:space:]]*com\.apple\.security\.' project.yml)"
 [ "${project_entitlement_count:-0}" -eq "${#expected_entitlements[@]}" ] || \
@@ -234,6 +406,23 @@ grep -q '^App/Sources/FolderAccessManager.swift:' <<<"$bookmark_sites" || \
     fail "bookmarkData( must only be called in App/Sources/FolderAccessManager.swift"
 matches_pattern '\.securityScopeAllowOnlyReadAccess' App/Sources/FolderAccessManager.swift || \
     fail "Scanning bookmarks must retain securityScopeAllowOnlyReadAccess"
+
+if [ $SOURCE_ONLY -eq 1 ]; then
+    echo "✓ Source rules pass for $REPO_ROOT"
+    exit 0
+fi
+
+# --- Entitlements file and generated project (macOS and Git only) ----------------
+require_file "$ENTITLEMENTS"
+/usr/bin/plutil -lint "$ENTITLEMENTS" >/dev/null
+for key in "${expected_entitlements[@]}"; do
+    value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$ENTITLEMENTS" 2>/dev/null || true)"
+    [ "$value" = "true" ] || fail "Entitlement '$key' must exist and equal true"
+done
+entitlement_count="$(/usr/bin/plutil -p "$ENTITLEMENTS" | /usr/bin/grep -c ' => ')"
+[ "$entitlement_count" -eq "${#expected_entitlements[@]}" ] || \
+    fail "Entitlements changed: expected exactly ${#expected_entitlements[@]} approved keys, found $entitlement_count"
+
 
 require_file scripts/regenerate-xcode.sh
 [ -x scripts/regenerate-xcode.sh ] || fail "scripts/regenerate-xcode.sh must be executable"
