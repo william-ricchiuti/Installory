@@ -4,7 +4,8 @@
 
 Status: **not released.** `project.yml` and `App/Info.plist` still say 1.6.1
 (13), and the App Store has 1.6.1. This section collects the text for the next
-version. Before using it, check every line against what was actually merged.
+version. It was checked against the merged code on 2026-12-25; check it again if
+that code changes before the release.
 
 ### What's New (draft, for App Store Connect)
 
@@ -12,18 +13,19 @@ The App Store limit is 4,000 characters.
 
 ---
 
-This update is about advice you can rely on. Installory is more careful about what it calls removable, and clearer about what it can't see.
+This update makes cleanup advice more careful and fixes mistakes in 1.6.1.
 
-• More careful verdicts: tools that manage your Node, Python or Ruby versions, packages used by a project, and tools your AI tools start are no longer suggested for removal. The green label now says "Probably fine to remove", because only you know what you still use.
-• Cleanup scripts: if a step fails, the script now really says so at the end. In 1.6.1 it could print "Done" after an error. Removing one Homebrew package no longer lets Homebrew remove others along with it.
-• Restore scripts carry on after an error and list what they couldn't put back.
-• Finds more: pipx tools in their usual Mac folder, and npm packages from more Node version managers.
-• AI Setup finds more risky permissions and more kinds of keys, raises fewer false alarms, and says when it couldn't read a settings file.
-• Install History recognizes more install commands and keeps what it found after your AI tools delete old sessions.
-• Sample data stays separate from your real Mac.
+• The green label now says "Probably fine to remove", because only you know what you still use. Version managers, apps installed with Homebrew, packages in a project's own Python environment and tools your AI settings start no longer get it.
+• Cleanup scripts now list the steps that failed. In 1.6.1 a script could say "Done" after an error.
+• Removing a Homebrew package no longer makes Homebrew remove others with it.
+• Copied scripts can now be pasted into Terminal. Restore scripts keep going after an error.
+• Finds pipx tools in their usual Mac folder, and npm packages from more Node version managers.
+• AI Setup shows servers from Gemini CLI and Windsurf, finds more risky permissions and keys, and raises fewer false alarms.
+• Install History keeps only the install command, and remembers what it found after your AI tools delete old sessions.
+• Save your setup to a file and compare it with another Mac.
 • Text is easier to read in light mode, and more buttons have VoiceOver labels.
 
-If you removed something with a 1.6.1 script and it said "Done", scan again to see whether it is really gone.
+If you ran a cleanup script from 1.6.1, scan again to see what is really gone.
 
 ---
 
@@ -32,16 +34,15 @@ If you removed something with a 1.6.1 script and it said "Done", scan again to s
 The description can only change together with a new version. Old and new text
 are in [docs/app-store-listing.md](docs/app-store-listing.md), section "Changes
 for 1.6.2". In short: "safe to remove" becomes "probably fine to remove",
-"plain-English description" becomes "short description", and the line about
-"the removals that free the most space" now says what the app does.
+"plain-English description" becomes "short description", and Gemini CLI and
+Windsurf join the list of MCP servers.
 
 ### Checklist for 1.6.2
 
 1. Merge the fixes with green CI. This is the first run of the new CI steps (the
    self-test on macOS, the locked GRDB check, the project file check), so expect
    to look at them.
-2. Reread the What's New text above against the merged changes. Remove any line
-   that didn't make it.
+2. Reread the What's New text above. Remove any line that didn't make it.
 3. Pick the version and build number (build 13 is used), change them in
    `project.yml` and `App/Info.plist`, and run `./scripts/regenerate-xcode.sh`.
 4. In a signed build with a real home folder: run a cleanup script and its restore

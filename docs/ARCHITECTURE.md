@@ -23,8 +23,8 @@ in the built app (a tripwire, not a proof; see "Invariants and CI").
    a generated script the user reads and runs. Writes happen only to the app's
    own database and to a destination the user picks in a Save panel.
 4. **Bounded and private.** Reads through `DirectoryAccessProvider`'s bounded
-   readers have a byte limit; some scanner metadata reads and Saved Setup
-   import may not (see the callers of `data(contentsOf:)` without a limit). Data from shell
+   readers have a byte limit; a few scanner metadata reads don't yet (see the
+   callers of `data(contentsOf:)` without a limit). Data from shell
    history, agent logs and AI tool configs is redacted or masked before it is
    stored or shown, and personal folders (Documents, Desktop, Pictures,
    Library and others, `PersonalFolders`) are skipped when looking for
@@ -36,22 +36,23 @@ in the built app (a tripwire, not a proof; see "Invariants and CI").
 Installory/                     Swift package "InstalloryCore" (no UI, no AppKit)
   Sources/InstalloryCore/
     Foundation/                 DirectoryAccessProvider, UserHome, PathDiscovery,
-                                bounded readers/sizers, Python discovery
+                                bounded readers/sizers, Python discovery,
+                                SecretRedaction, PersonalFolders
     Scanners/                   one PackageScanner per manager, ScanCoordinator,
                                 ScanInventoryReconciler, ProjectWorkspaceScanner
-    Models/                     Package, RemovalSafety, duplicates, FreeUpSpace,
-                                AIAttribution, analyses
-    Persistence/                GRDB Database, Migrations (v1–v6), DAOs
+    Models/                     Package, RemovalSafety, ProgramsInUse, duplicates,
+                                FreeUpSpace, AIAttribution, analyses
+    Persistence/                GRDB Database, Migrations (v1–v7), DAOs
     Provenance/                 shell/agent-log collectors, InstallCommandDetector,
                                 ProvenanceCollector, ProvenanceRedactor,
                                 NarrativeRenderer  (user-facing name: Install History)
     AgentConfig/                AI Setup audit: MCP servers, instruction files,
                                 permissions, findings, secret masking, mini TOML parser
     Guidance/                   Checkup (Home rows), AgentPromptBuilder,
-                                HomePathRedactor
+                                HomePathRedactor, UntrustedText
     Cleanup/                    ScriptGenerator, ReinstallScriptGenerator,
                                 ShellScriptHelpers, Denylist, ManagerBinaryResolver
-    Snapshots/                  SnapshotManager, SnapshotDiff, Baseline (Saved Setup)
+    Snapshots/                  SnapshotManager, SnapshotDiff, Baseline and SetupFile (Saved Setup)
     Export/                     CSV/Markdown/JSON export, environment report
     Descriptions/ Demo/         bundled description lookup, sample data
   Tests/InstalloryCoreTests/    XCTest + Swift Testing, fixtures
@@ -97,9 +98,8 @@ flowchart LR
    security-scoped bookmarks and starts access. Core code never touches
    bookmarks; it reads through `DirectoryAccessProvider`
    (`SystemDirectoryAccessProvider` in production, in-memory fakes in tests).
-   Its bounded readers take a byte limit and fail with `readLimitExceeded`
-   rather than loading an unbounded file (not every scanner uses them yet;
-   see rule 4).
+   Its bounded readers take a byte limit and return only the first or last part
+   of a larger file (not every scanner uses them yet; see rule 4).
 2. **Scanners.** Each `PackageScanner` reads one manager's on-disk metadata
    (Homebrew Cellar/Caskroom receipts, `dist-info`, `package.json`, Cargo's
    `.crates2.json`, gem specs, App Store receipts, `SKILL.md`, editor extension
@@ -144,6 +144,14 @@ ShellHistoryCollector  ClaudeCodeLogCollector  CodexLogCollector  OpenCodeLogCol
 by Claude Code, Codex or opencode. Absence of evidence means "unknown", never
 "installed by you".
 
+Of a command line, only the install command itself is stored, with its time,
+folder, session ID and session title. A later run
+doesn't remove what an earlier one found, because AI tools delete old sessions;
+the exceptions are a package that was installed again, and a session that is
+still there but no longer supports the match. Migration v7 applies the first rule
+to history saved by older versions. The database overwrites deleted rows
+(`secure_delete`).
+
 ## AI Setup audit (`AgentConfig/`)
 
 `AgentConfigAuditor.audit()` is pure, synchronous and read-only. It takes the
@@ -154,7 +162,7 @@ hooks).
 
 | Collector | Reads |
 |---|---|
-| `MCPServerCollector` | `~/.claude.json` (only `mcpServers` and per-project MCP keys), Claude Desktop `claude_desktop_config.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, `~/.codex/config.toml` `[mcp_servers]`, opencode `opencode.json(c)`; per project `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `opencode.json(c)` |
+| `MCPServerCollector` | `~/.claude.json` (only `mcpServers` and per-project MCP keys), Claude Desktop `claude_desktop_config.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, `~/.codex/config.toml` `[mcp_servers]`, opencode `opencode.json(c)`, `~/.gemini/settings.json`, `~/.codeium/windsurf/mcp_config.json`; per project `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.codex/config.toml`, `opencode.json(c)` |
 | `InstructionFileCollector` | global `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.gemini/GEMINI.md`; per project `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.md(c)`, `.github/copilot-instructions.md`, `.windsurfrules` |
 | `PermissionProfileCollector` | `~/.claude/settings.json`, project `.claude/settings.json` and `.claude/settings.local.json`, Codex `config.toml` |
 
@@ -162,9 +170,8 @@ hooks).
 with a severity (info / warning / critical), a category (MCP servers,
 instructions, permissions, config files), a plain-English explanation and fix.
 Examples: a server defined differently in two places, a missing server program
-(looked up in Homebrew, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`,
-`~/.bun/bin`, `~/.volta/bin` and `~/.nvm` node versions, without running
-anything), remote servers, literal secrets, broken instruction-file symlinks,
+(looked up, without running anything, in the usual program folders listed in
+`AgentConfigAuditor.defaultBinaryDirectories`), remote servers, literal secrets, broken instruction-file symlinks,
 oversized instruction files, `AGENTS.md` not read by Claude Code, "run any
 command without asking" modes, broad allow rules, auto-running hooks.
 
@@ -234,9 +241,9 @@ reviews it in a sheet, then copies or saves it. Installory never runs it.
   so only the last command would count.
 - Homebrew commands run with `HOMEBREW_NO_AUTOREMOVE=1`, so removing one formula
   doesn't make Homebrew remove others the user didn't choose.
-- The script sheet has a "How to run this" section that tells the user to save the
-  file and run it with `bash`. zsh, the Mac's usual shell, reads a pasted script
-  differently (`!` and `#`).
+- The Copy button puts `pasteableText` on the clipboard, which hands the script to
+  `bash`. The plain script doesn't work when pasted, because zsh, the Mac's usual
+  shell, reads `!` and `#` differently. "How to run this" explains both ways.
 - Move to Trash names each item after its own folder (never package
   metadata), unique within the script, under a quoted
   `"$HOME/.Trash/installory-<time>"`. Package names starting with `-`, and
@@ -269,15 +276,17 @@ inside `\( … )` stays), and joins calls that are split over lines. It fails th
 build when:
 
 - code runs programs or loads code by name: `Process` in any form,
-  `posix_spawn`, `fork`/`exec*`/`system(`, `popen`, `NSTask`, the
-  `NSUser…Task` types, `NSAppleScript`, `OSAScript`, `NSXPCConnection`,
-  `SMAppService`, `dlopen`/`dlsym`, `NSClassFromString`, `objc_getClass`;
+  `posix_spawn`, `fork`/`exec*`/`system(`, `kill(`, `popen`, `NSTask`, the
+  `NSUser…Task` types, `NSAppleScript`, `OSAScript`, Apple events,
+  `NSXPCConnection`, `SMAppService`, `dlopen`/`dlsym`, `NSClassFromString`,
+  `objc_getClass`, `JSContext`;
 - code uses the network: `URLSession`, `URLRequest`, the `NW*` types,
   `CFNetwork`/`CFStream*`/`CFSocket*`, `WKWebView`, `AsyncImage`, `AVPlayer`,
   `getaddrinfo`, `socket(` and similar, or any form of `import` of Network,
   WebKit, CloudKit, MultipeerConnectivity and similar frameworks;
-- `Data(contentsOf:)`, `String(contentsOf:)` or `.lines` on a URL appears, all of
-  which accept a web address, outside the few files that read local files;
+- `Data(contentsOf:)`, `String(contentsOf:)`, `for await … in url.lines` or a
+  similar read that also accepts a web address appears outside the few files that
+  read local files;
 - the app opens URLs or apps, or stores `NSWorkspace.shared` under another name
   (only methods called on it directly can be checked);
 - a file is deleted, moved, copied, linked, opened for writing or has its
@@ -287,11 +296,12 @@ build when:
 - `bookmarkData(` is called anywhere but `FolderAccessManager`, or without
   `.securityScopeAllowOnlyReadAccess`;
 - `project.yml` or `Package.swift` adds a package other than GRDB, a plugin or a
-  binary, turns off the hardened runtime, or sets entitlements through build
+  binary, a framework, a build script, another target or an unchecked source
+  folder, turns off the hardened runtime, or sets entitlements through build
   settings;
 - the entitlements file or `project.yml` differs from the three approved keys;
-- a production source file isn't Swift, or `Installory.xcodeproj` is tracked in
-  Git.
+- a production source file isn't Swift or is a link, or `Installory.xcodeproj` is
+  tracked in Git.
 
 `scripts/check-invariants.sh --binary <Installory.app>` checks the compiled app
 as well: no imported subprocess, socket, `nw_*`, `dlopen` or file-changing C
@@ -335,7 +345,7 @@ Add a sample there whenever a rule changes.
   masked. Other suites cover reconciliation, migrations, provenance matching
   and redaction, script output (subshell wrapping, eligibility), prompt
   guardrails and redaction, checkup rows, and `UserHome`.
-- **App** (about 100 tests): coordinator persistence, onboarding
+- **App** (over 100 tests): coordinator persistence, onboarding
   flow and access plan, Home checkup mapping, canonical directories.
 - **Manual:** a signed, sandboxed build with a real home-folder grant is the
   only way to exercise bookmarks end to end; see the hands-on step in

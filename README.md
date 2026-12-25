@@ -25,8 +25,8 @@ up, it writes a script for you to read and run yourself.
 
 ### Checks your AI setup
 
-- **MCP servers** in Claude Code, Claude Desktop, Cursor, VS Code, Codex and
-  opencode, for your account and per project. Points out the same server set up
+- **MCP servers** in Claude Code, Claude Desktop, Cursor, VS Code, Codex,
+  opencode, Gemini CLI and Windsurf, for your account and per project. Points out the same server set up
   differently in two places, servers whose program is missing, servers that
   connect over the internet, and servers that are turned off.
 - **API keys and passwords** written in plain text in those settings. You see
@@ -60,18 +60,19 @@ for your AI assistant.
   It can't find one for every tool.
 - Duplicates across package managers, what depends on what, sizes, and projects
   you haven't touched in a while.
-- Hide, pin and annotate packages, take snapshots and see what changed, and
-  export to CSV, Markdown or JSON.
+- Hide, pin and annotate packages, take snapshots and see what changed, save
+  your setup to a file and compare it with another Mac, and export to CSV,
+  Markdown or JSON.
 
 ### Helps you clean up
 
 - Each package is marked **probably fine to remove**, **remove with care** or
   **leave alone**, with the reason.
-- **Free up space** suggests up to five packages to look at first, chosen by age
-  and size.
+- **Could free up** lists the biggest packages that are probably fine to remove,
+  up to five.
 - You get **a script to read and run yourself**. Installory never runs it. Save
-  it and run it with `bash`; the "How to run this" section in the app shows how.
-  If a step fails, the others still run and the script lists what failed.
+  it and run it with `bash`, or use the Copy button and paste it into Terminal;
+  "How to run this" in the app shows both. If a step fails, the others still run and the script lists what failed.
 - A bigger cleanup saves a snapshot first and offers a script that reinstalls
   what it can.
 - **Ask your AI assistant** copies a ready-made prompt about a package, a
@@ -100,15 +101,17 @@ fi
 ### What "probably fine to remove" means
 
 It means Installory found nothing else on your Mac that depends on the package,
-it isn't on the app's list of tools that many others rely on, and there is a
-normal command to uninstall it.
+it isn't on the app's lists of tools that others often rely on, and there is a
+normal command to uninstall it. Apps installed with Homebrew are never marked
+this way, because only you know whether you still open them.
 
 It does **not** mean you don't use it. Installory can't see:
 
 - whether you, your scripts or your projects still use a tool;
 - tools in folders you haven't allowed, or that it doesn't read, such as apps
   you dragged in from a website;
-- package managers it doesn't know, such as conda.
+- package managers it doesn't know, such as conda, and Python packages installed
+  with `pip install --user`.
 
 Read the script before you run it. A reinstall can bring back a newer version,
 and it doesn't bring back a tool's settings or an agent skill.
@@ -117,10 +120,11 @@ and it doesn't bring back a tool's settings or an agent skill.
 
 It asks for your home folder, read only, and separately for Homebrew's folder,
 which is usually outside it. In your home folder it opens package folders, AI tool
-settings and editor extensions, and it looks at file and folder names in your
-other folders to find projects. It skips Documents, Desktop, Downloads,
-Pictures, Movies, Music, most of Library, and folders that hold keys, such as
-`.ssh`. **If you keep projects in Documents or Desktop, add that folder
+settings and editor extensions, and it looks at names, dates and sizes in your
+other folders to find projects. In a project it reads AI settings, instruction
+files and the list of Python packages. It skips Documents, Desktop, Downloads,
+Pictures, Movies, Music, most of Library, cloud folders such as Dropbox and
+iCloud Drive, and folders that hold keys, such as `.ssh`. **If you keep projects in Documents or Desktop, add that folder
 yourself.**
 
 macOS gives the app access to the whole home folder, so this is a rule in
@@ -145,8 +149,10 @@ Installory's code, not a limit macOS enforces.
   Installory recognizes in AI tool settings are cut to four characters at most
   before anything is shown, exported or put in a copied prompt. It goes by
   common names and formats, so an unusual one can be missed.
-- **Install History stays on your Mac:** it is off by default, and secrets it
-  recognizes are removed before anything is stored.
+- **Install History stays on your Mac:** it is off by default. It stores the
+  install command, its time and folder, and the AI session's title if it has one,
+  but not the rest of the line or your messages. Secrets it recognizes are removed
+  first.
 
 CI checks the source and the built app for code that runs programs, uses the
 network or changes files, and for extra permissions, with

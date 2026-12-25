@@ -98,18 +98,17 @@ pasting.
    - New: "Every package is marked probably fine to remove, remove with care, or
      leave alone, with the reason. Installory can't tell whether you still use it,
      so the choice stays yours."
-5. CLEAN UP WITHOUT THE FEAR, second line.
-   - Old: "Find duplicates, tools you may not use, and the removals that free the
-     most space."
-   - New: "Find duplicates, tools you may not use, and suggestions for freeing up
-     space."
+5. CHECK YOUR AI SETUP, first line.
+   - Old: "Cursor, VS Code, Codex and opencode, in one list."
+   - New: "Cursor, VS Code, Codex, opencode, Gemini CLI and Windsurf, in one list."
 6. CLEAN UP WITHOUT THE FEAR, third line.
    - Old: "A bigger cleanup saves a restore point first."
    - New: "A bigger cleanup saves a snapshot first, and offers a script that
      reinstalls what it can."
 
 Screenshot 5's caption changes from "Know what's safe to remove, then you decide"
-to "See what you could remove, then you decide". Retake all five: the current ones
+to "See what you could remove, then you decide". "The removals that free the most
+space" stays: the list is sorted by size. Retake all five: the current ones
 show the old wording and an example Python package marked safe.
 
 ## What's New in 1.6.1
