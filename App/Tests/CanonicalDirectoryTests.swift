@@ -43,6 +43,29 @@ struct CanonicalDirectoryTests {
         #expect(text(home) == "Every tool in your home folder")
         #expect(text(home + "/.claude/skills") == "Agent Skills")
         #expect(text(home + "/Projects") == "Projects and tools inside it")
+        #expect(text("/opt/homebrew") == "Homebrew, pip, npm, RubyGems")
+        #expect(text("/usr/local/lib") == "Homebrew, pip, npm, RubyGems")
+        // A name that only starts like a tool folder is not that tool folder.
+        #expect(text(home + "/.gemini") == "Projects and tools inside it")
+        #expect(text(home + "/.gem/ruby") == "RubyGems")
+    }
+
+    @Test("Every tool folder the scanners read can be allowed by itself")
+    func offersNewerToolFolders() {
+        let home = UserHome.directory.path
+        let offered = Dictionary(
+            uniqueKeysWithValues: CanonicalDirectory.all(isAppleSilicon: true).map { ($0.path, $0.managers) }
+        )
+        #expect(offered[home + "/.local/pipx"] == [.pipx])
+        #expect(offered[home + "/Library/Application Support/pipx"] == [.pipx])
+        for folder in [
+            "/.local/share/fnm", "/Library/Application Support/fnm", "/.nodenv", "/.npm-global", "/.bun",
+            "/Library/pnpm",
+        ] {
+            #expect(offered[home + folder] == [.npm], "\(folder)")
+        }
+        #expect(offered[home + "/.asdf"] == [.pip, .npm, .gem])
+        #expect(offered[home + "/.local/share/mise"] == [.pip, .npm, .gem])
     }
 
     @Test("UV-F1: uv manager has concise accessible display metadata")
