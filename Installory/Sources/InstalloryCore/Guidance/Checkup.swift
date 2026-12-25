@@ -93,7 +93,8 @@ public struct CheckupFindingCounts: Sendable, Equatable, Hashable {
 public enum CheckupCoverageGap: Sendable, Equatable, Hashable {
     /// The home folder has not been granted, so per-user tools and agent config are invisible.
     case homeFolderNotGranted
-    /// Anything else; `description` is a short noun phrase shown to the user.
+    /// Anything else, such as a package manager whose scan failed. The text is
+    /// a short name shown to the user, e.g. "npm".
     case other(String)
 }
 
@@ -115,7 +116,11 @@ public struct CheckupInput: Sendable, Equatable {
     /// refused). Keys in them weren't checked, so "no keys" can't be claimed.
     public var unreadableSettingsFileCount: Int
     public var reclaimableBytes: Int64
+    /// Tools behind `reclaimableBytes`: the measured ones Installory lists first.
     public var safeToRemoveCount: Int
+    /// Every tool with a "safe" verdict, measured or not. nil when the caller
+    /// only knows `safeToRemoveCount`.
+    public var totalSafeToRemoveCount: Int?
     public var coverageGaps: [CheckupCoverageGap]
 
     public init(
@@ -129,6 +134,7 @@ public struct CheckupInput: Sendable, Equatable {
         unreadableSettingsFileCount: Int = 0,
         reclaimableBytes: Int64 = 0,
         safeToRemoveCount: Int = 0,
+        totalSafeToRemoveCount: Int? = nil,
         coverageGaps: [CheckupCoverageGap] = []
     ) {
         self.packageCount = packageCount
@@ -141,6 +147,7 @@ public struct CheckupInput: Sendable, Equatable {
         self.unreadableSettingsFileCount = unreadableSettingsFileCount
         self.reclaimableBytes = reclaimableBytes
         self.safeToRemoveCount = safeToRemoveCount
+        self.totalSafeToRemoveCount = totalSafeToRemoveCount
         self.coverageGaps = coverageGaps
     }
 }
@@ -204,23 +211,37 @@ public enum Checkup {
             )
         }
 
-        if input.duplicateGroupCount > 0 {
-            return CheckupRow(
-                area: .installedTools,
-                status: .good,
-                headline: headline,
-                detail: "Some tools are installed more than once, but none of the copies are clashing right now.",
-                action: .reviewDuplicates
-            )
-        }
-
+        // Anything that wasn't looked at could clash, so none of the rows below
+        // may say "good" while there is a gap.
         if homeMissing {
             return CheckupRow(
                 area: .installedTools,
-                status: .good,
+                status: .unknown,
                 headline: headline,
-                detail: "No clashes found, but tools in your home folder aren't counted until you grant access in Settings.",
+                detail: "Not fully checked: tools in your home folder aren't counted until you grant access in Settings.",
                 action: .grantHomeAccess
+            )
+        }
+
+        if let missed = uncheckedNames(input) {
+            return CheckupRow(
+                area: .installedTools,
+                status: .unknown,
+                headline: headline,
+                detail: "Not fully checked: Installory couldn't check \(missed), so tools from there aren't counted. Scan again to retry.",
+                action: .scan
+            )
+        }
+
+        // The app doesn't see the PATH your Terminal uses, so it can't promise
+        // that copies which look fine from here don't clash there.
+        if input.duplicateGroupCount > 0 {
+            return CheckupRow(
+                area: .installedTools,
+                status: .unknown,
+                headline: headline,
+                detail: "Some tools are installed more than once. Installory can't always tell which copy your Terminal runs, so check the ones you use.",
+                action: .reviewDuplicates
             )
         }
 
@@ -229,8 +250,8 @@ public enum Checkup {
             status: .good,
             headline: headline,
             detail: input.reviewCandidateCount > 0
-                ? "Nothing is clashing, and \(count(input.reviewCandidateCount, "tool")) that nothing else needs can be reviewed when you have time."
-                : "Each tool is installed once, so nothing is fighting over which version runs.",
+                ? "No tool was found under two package managers, and \(count(input.reviewCandidateCount, "tool")) that nothing else needs can be reviewed when you have time."
+                : "No tool was found under two package managers.",
             action: input.reviewCandidateCount > 0 ? .seePossiblyUnused : nil
         )
     }
@@ -276,6 +297,26 @@ public enum Checkup {
                 detail: findings.high > 0
                     ? "Some of your AI agent settings have problems that can stop tools from working or expose more than you intended."
                     : "Some of your AI agent settings could be tidied up so your tools behave predictably.",
+                action: .reviewAITools
+            )
+        }
+
+        // Results from before access was taken away, or from part of the files.
+        if input.coverageGaps.contains(.homeFolderNotGranted) {
+            return CheckupRow(
+                area: .aiTools,
+                status: .unknown,
+                headline: "Not fully checked",
+                detail: "Grant access to your home folder in Settings so Installory can check all of your AI agent settings.",
+                action: .grantHomeAccess
+            )
+        }
+        if input.unreadableSettingsFileCount > 0 {
+            return CheckupRow(
+                area: .aiTools,
+                status: .unknown,
+                headline: "Not fully checked",
+                detail: "No problems found, but \(count(input.unreadableSettingsFileCount, "settings file")) couldn't be read completely. AI Setup lists which.",
                 action: .reviewAITools
             )
         }
@@ -332,13 +373,23 @@ public enum Checkup {
             )
         }
 
+        if input.coverageGaps.contains(.homeFolderNotGranted) {
+            return CheckupRow(
+                area: .secrets,
+                status: .unknown,
+                headline: "Not fully checked",
+                detail: "Grant access to your home folder in Settings so Installory can look for API keys saved in plain text.",
+                action: .grantHomeAccess
+            )
+        }
+
         if input.unreadableSettingsFileCount > 0 {
             let files = count(input.unreadableSettingsFileCount, "settings file")
             return CheckupRow(
                 area: .secrets,
                 status: .unknown,
                 headline: "Not fully checked",
-                detail: "No keys found, but \(files) couldn't be read (too large or not valid), so keys in \(input.unreadableSettingsFileCount == 1 ? "it weren't" : "them weren't") checked. AI Setup lists which.",
+                detail: "No keys found, but \(files) couldn't be read completely (too large or not valid), so some keys may have been missed. AI Setup lists which.",
                 action: .reviewAITools
             )
         }
@@ -347,7 +398,7 @@ public enum Checkup {
             area: .secrets,
             status: .good,
             headline: "No keys in AI tool settings",
-            detail: "None of your AI tools' settings files have an API key written in plain text. (Installory doesn't check project .env files.)",
+            detail: "Installory found no API key written in plain text in the settings of the AI tools it checks. (It doesn't check project .env files.)",
             action: nil
         )
     }
@@ -363,7 +414,21 @@ public enum Checkup {
             )
         }
 
-        if input.safeToRemoveCount == 0 {
+        let listed = input.safeToRemoveCount
+        let total = max(input.totalSafeToRemoveCount ?? listed, listed)
+        let homeMissing = input.coverageGaps.contains(.homeFolderNotGranted)
+        let missed = homeMissing ? "your home folder" : uncheckedNames(input)
+
+        if total == 0 {
+            if let missed {
+                return CheckupRow(
+                    area: .space,
+                    status: .unknown,
+                    headline: "Not fully checked",
+                    detail: "Nothing to free up in what was scanned, but Installory couldn't check \(missed).",
+                    action: homeMissing ? .grantHomeAccess : .scan
+                )
+            }
             return CheckupRow(
                 area: .space,
                 status: .good,
@@ -373,28 +438,45 @@ public enum Checkup {
             )
         }
 
-        if input.reclaimableBytes <= 0 {
+        if listed == 0 || input.reclaimableBytes <= 0 {
             return CheckupRow(
                 area: .space,
                 status: .unknown,
-                headline: "\(count(input.safeToRemoveCount, "tool")) safe to remove",
-                detail: "Their sizes haven't been measured yet, so Installory can't say how much space you'd get back.",
+                headline: "\(count(total, "tool")) safe to remove",
+                detail: "Their sizes haven't been measured, so Installory can't say how much space you'd get back.",
                 action: .reviewSpace
             )
         }
 
         let size = formatBytes(input.reclaimableBytes)
         let isLarge = input.reclaimableBytes >= spaceAttentionThresholdBytes
+        // The list Installory measures is a short "start here" list, so say
+        // when there are more tools behind it.
+        var detail = total > listed
+            ? "Removing the top \(listed) of \(count(total, "tool")) that nothing else needs would give back about \(size)."
+            : "Removing \(count(listed, "tool")) that nothing else needs would give back about \(size)."
+        if let missed { detail += " Installory couldn't check \(missed), so there may be more." }
         return CheckupRow(
             area: .space,
-            status: isLarge ? .attention : .good,
-            headline: "\(size) can be freed",
-            detail: "Removing \(count(input.safeToRemoveCount, "tool")) that nothing else needs would give back about \(size).",
+            status: isLarge ? .attention : (missed == nil ? .good : .unknown),
+            headline: total > listed ? "At least \(size) can be freed" : "\(size) can be freed",
+            detail: detail,
             action: .freeUpSpace
         )
     }
 
     // MARK: - Helpers
+
+    /// "npm", "npm and Homebrew" or "npm, Homebrew and pip" for whatever a scan
+    /// couldn't cover, or nil when there is nothing to report.
+    static func uncheckedNames(_ input: CheckupInput) -> String? {
+        var names: [String] = []
+        for case .other(let name) in input.coverageGaps where !name.isEmpty && !names.contains(name) {
+            names.append(name)
+        }
+        guard let last = names.last else { return nil }
+        return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " and " + last
+    }
 
     static func count(_ n: Int, _ singular: String) -> String {
         "\(n) \(n == 1 ? singular : singular + "s")"
