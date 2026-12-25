@@ -86,7 +86,7 @@ public enum RemovalSafetyAnalysis {
             let extra = hosted.count > 3 ? " (+\(hosted.count - 3) more)" : ""
             return RemovalSafetyVerdict(
                 safety: .caution,
-                reasons: ["Other tools you installed run on it: \(names)\(extra)"]
+                reasons: ["Other tools you installed need it: \(names)\(extra)"]
             )
         }
 
@@ -149,6 +149,7 @@ private extension PackageManager {
         case .pipx: "pipx"
         case .uv: "uv tool"
         case .cargo: "Cargo"
+        case .editorExtension: "extension"
         default: rawValue
         }
     }
