@@ -153,12 +153,25 @@ enum AgentConfigSecretMasker {
             if masked == nil, index >= 2, args[index - 2].lowercased() == "set", isSecretKey(args[index - 1]) {
                 masked = maskNamedValue(key: args[index - 1], value: arg)
             }
+            // `Authorization:`, `Bearer`, `<key>` split at the spaces.
+            if masked == nil, index >= 1, isSplitHeader(args[..<index]), !isReference(arg), SecretRedaction.isLongAndMixed(arg) {
+                masked = (mask(arg), true)
+            }
             let final = masked ?? maskSingleArgument(arg)
             result.append(final.value)
             foundSecret = foundSecret || final.isSecret
             previousFlag = arg.hasPrefix("-") && !arg.contains("=") && masked == nil ? arg : nil
         }
         return (result, foundSecret)
+    }
+
+    /// True when the arguments so far end with a credential header that still
+    /// waits for its value, with or without a scheme word.
+    private static func isSplitHeader(_ before: ArraySlice<String>) -> Bool {
+        let words = before.suffix(2).joined(separator: " ").split(separator: " ").map(String.init)
+        guard var name = words.last else { return false }
+        if ["bearer", "basic", "token"].contains(name.lowercased()), words.count > 1 { name = words[words.count - 2] }
+        return name.count > 1 && name.hasSuffix(":") && isSecretKey(String(name.dropLast()))
     }
 
     /// The value that belongs to a secret-looking name.

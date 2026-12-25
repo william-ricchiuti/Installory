@@ -102,7 +102,7 @@ enum SecretRedaction {
     }
 
     /// 16 or more characters with both letters and digits.
-    private static func isLongAndMixed(_ value: String) -> Bool {
+    static func isLongAndMixed(_ value: String) -> Bool {
         value.count >= 16 && value.contains(where: \.isLetter) && value.contains(where: \.isNumber)
     }
 
@@ -165,6 +165,17 @@ enum SecretRedaction {
         #"sb_secret_[A-Za-z0-9_-]{16,}"#,
         #"do[opr]_v1_[a-f0-9]{20,}"#,
         #"hvs\.[A-Za-z0-9_-]{20,}"#,
+        #"tskey-[a-z]{2,10}-[A-Za-z0-9-]{16,}"#,
+        #"dp\.(?:pt|st|ct|sa)\.[A-Za-z0-9_.-]{20,}"#,
+        #"[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_-]{40,}"#,
+        #"ops_eyJ[A-Za-z0-9_=-]{16,}"#,
+        #"AGE-SECRET-KEY-1[A-Z0-9]{40,}"#,
+        // Services with an MCP server.
+        #"ctx7sk-[A-Za-z0-9-]{16,}"#,
+        #"apify_api_[A-Za-z0-9]{20,}"#,
+        #"phx_[A-Za-z0-9]{20,}"#,
+        #"PMAK-[a-f0-9]{16,}-[a-f0-9]{20,}"#,
+        #"pat-(?:na|eu|ap)[0-9]-[a-f0-9]{8}-[a-f0-9-]{20,}"#,
         // JSON web tokens. Bounded and possessive, so many false starts stay cheap.
         #"eyJ[A-Za-z0-9_-]{8,2000}+\.[A-Za-z0-9_-]{8,}+(?:\.[A-Za-z0-9_-]*+){1,3}"#,
     ].joined(separator: "|") + ")"

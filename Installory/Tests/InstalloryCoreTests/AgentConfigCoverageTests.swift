@@ -88,6 +88,29 @@ struct AgentConfigCoverageTests {
         #expect(result.literalSecretCount == 0)
     }
 
+    @Test("a header split into several arguments still hides its key", arguments: [
+        ["--header", "Authorization:", "Bearer", "FAKEFAKEFAKEFAKE12"], ["--header", "X-Api-Key:", "FAKEFAKEFAKEFAKE12"],
+        ["Authorization: Bearer", "FAKEFAKEFAKEFAKE12"],
+    ])
+    func splitHeader(args: [String]) {
+        let result = AgentConfigSecretMasker.maskArguments(args)
+        #expect(result.foundSecret)
+        #expect(result.args.last == "FAKE…")
+        let plain = ["--header", "Accept:", "application/json123456", "Authorization:", "Bearer", "${MY_TOKEN_NUMBER_12}"]
+        #expect(AgentConfigSecretMasker.maskArguments(plain).args == plain)
+    }
+
+    @Test("keys of more services are recognised by their format")
+    func moreFormats() {
+        let long = String(repeating: "Ab1", count: 16), hex = String(repeating: "a1", count: 20)
+        for key in [
+            "tskey-auth-" + long, "dp.pt." + long, "0abcd1234efgh5.atlasv1." + long, "ops_eyJ" + long, "ctx7sk-" + hex,
+            "AGE-SECRET-KEY-1" + long.uppercased(), "apify_api_" + long, "phx_" + long, "PMAK-" + hex + "-" + hex, "pat-na1-a1a1a1a1-" + hex,
+        ] {
+            #expect(SecretRedaction.redact("run " + key, replacement: "••••") == "run ••••")
+        }
+    }
+
     @Test("dotted keys inside nested tables can't build a tree too deep to read")
     func deepInlineTables() {
         let path = [String](repeating: "k", count: 32).joined(separator: ".")
