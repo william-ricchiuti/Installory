@@ -71,7 +71,7 @@ for your AI assistant.
   and size.
 - You get **a script to read and run yourself**. Installory never runs it. Save
   it and run it with `bash`; the "How to run this" section in the app shows how.
-  If one part fails, the other parts still run and the script lists what failed.
+  If a step fails, the others still run and the script lists what failed.
 - A bigger cleanup saves a snapshot first and offers a script that reinstalls
   what it can.
 - **Ask your AI assistant** copies a ready-made prompt about a package, a
@@ -85,12 +85,15 @@ A cleanup script looks like this (shortened):
 failed=()
 
 # === Homebrew Formulae ===
-(
-set -euo pipefail
+export HOMEBREW_NO_AUTOREMOVE=1
 echo "→ brew uninstall ripgrep"
 brew uninstall ripgrep
-)
-...
+[ $? -eq 0 ] || failed+=(ripgrep)
+
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "These steps failed:" >&2
+  ...
+fi
 )
 ```
 

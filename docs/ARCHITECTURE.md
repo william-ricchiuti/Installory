@@ -226,15 +226,17 @@ reviews it in a sheet, then copies or saves it. Installory never runs it.
 - Strategies: uninstall via the manager, or Move to Trash for file-backed
   items; `isRemovalScriptEligible(strategy:)` decides per package, and
   comment-only rows are not eligible.
-- Every executable line runs inside one outer `( … )` subshell, so pasting
-  cannot change or close the user's shell. Inside it, each manager group
-  (and each Python, Node or Ruby installation) runs in its own strict-mode
-  subshell: a group stops at its first error, the other groups still run,
-  and the script ends by naming the groups that failed. A group's result is
-  checked on the line after its closing `)`. Never write `( … ) || …`: the
-  shell then ignores `set -e` inside the group, and a failure goes unnoticed.
-  The script sheet adds a "How to run this" section that tells the user to save
-  the file and run it with `bash`, not to paste it into zsh.
+- Every executable line runs inside one outer `( … )`, so nothing the script sets
+  leaks into the shell that runs it. The exit status of each command is checked
+  on the very next line. A failed step is noted, the others still run, and the
+  script ends by listing the steps that failed and exits with an error. Don't
+  wrap several commands in `( set -e; … ) || …`: the shell ignores `set -e` there,
+  so only the last command would count.
+- Homebrew commands run with `HOMEBREW_NO_AUTOREMOVE=1`, so removing one formula
+  doesn't make Homebrew remove others the user didn't choose.
+- The script sheet has a "How to run this" section that tells the user to save the
+  file and run it with `bash`. zsh, the Mac's usual shell, reads a pasted script
+  differently (`!` and `#`).
 - Move to Trash names each item after its own folder (never package
   metadata), unique within the script, under a quoted
   `"$HOME/.Trash/installory-<time>"`. Package names starting with `-`, and
