@@ -368,4 +368,66 @@ struct ScannerRealFoldersTests {
         #expect(Set(found.filter(\.isExplicit).map(\.name)) == ["jekyll", "iso-639", "rake"])
         #expect(found.first { $0.name == "iso-639" }?.version == "0.3.8")
     }
+
+    private func crates(_ home: TemporaryHome) async throws -> [Package] {
+        try await CargoScanner(homeDirectory: home.url, environment: .empty).scan()
+    }
+
+    @Test("a sign-in in a Cargo Git address is never kept")
+    func cargoSourceSignIn() async throws {
+        let home = try TemporaryHome()
+        try home.write(".cargo/.crates2.json", """
+        {"installs":{
+          "a 1.0.0 (git+https://bot:MARKER@github.com/corp/a#abc)":{"bins":["a"]},
+          "b 1.0.0 (git+https://MARKER@github.com/corp/b?branch=x@y#abc)":{"bins":["b"]},
+          "c 1.0.0 (git+ssh://git@github.com/corp/c#abc)":{"bins":["c"]}
+        }}
+        """)
+        #expect(try await crates(home).map(\.qualifier) == [
+            "git+https://github.com/corp/a#abc",
+            "git+https://github.com/corp/b?branch=x@y#abc",
+            "git+ssh://git@github.com/corp/c#abc",
+        ])
+    }
+
+    @Test("Cargo crates of one name from two sources, and paths with brackets")
+    func cargoKeys() async throws {
+        let home = try TemporaryHome()
+        try home.write(".cargo/.crates2.json", """
+        {"installs":{
+          "tool 1.0.0 (git+https://example.com/tool#abc)":{"bins":["t2"]},
+          "tool 2.0.0 (registry+https://github.com/rust-lang/crates.io-index)":{"bins":["t1"]},
+          "mine 0.1.0 (path+file:///Users/me/my (old) tool)":{"bins":["mine"]}
+        }}
+        """)
+        let found = try await crates(home)
+        #expect(Set(found.map(\.id)).count == 3)
+        #expect(found.first { $0.version == "2.0.0" }?.id == "cargo::tool")
+        #expect(found.first { $0.name == "mine" }?.qualifier == "path+file:///Users/me/my (old) tool")
+    }
+
+    @Test("Cargo's older record is used when it's the only one")
+    func cargoLegacyRecord() async throws {
+        let home = try TemporaryHome()
+        try home.write(".cargo/bin/rg", "1234")
+        try home.write(".cargo/bin/uutils", "12")
+        try home.write(".cargo/.crates.toml", """
+        [v1]
+        "coreutils 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)" = [
+            "uutils",
+        ]
+        "ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)" = ["rg"]
+        """)
+        let found = try await crates(home)
+        #expect(found.map(\.name) == ["coreutils", "ripgrep"])
+        #expect(found.map(\.sizeBytes) == [2, 4])
+    }
+
+    @Test("a missing program file leaves the rest of the crate measured")
+    func cargoMissingProgram() async throws {
+        let home = try TemporaryHome()
+        try home.write(".cargo/bin/one", "1234")
+        try home.write(".cargo/.crates2.json", #"{"installs":{"pair 1.0.0 (registry+x)":{"bins":["one","two"]}}}"#)
+        #expect(try await crates(home).first?.sizeBytes == 4)
+    }
 }
