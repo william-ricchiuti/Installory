@@ -137,7 +137,7 @@ private struct AISetupSections: View {
             InstructionFilesSection(files: audit.instructionFiles)
             PermissionsSection(
                 profiles: audit.permissionProfiles,
-                hasUnreadableFiles: !audit.unreadableFiles.isEmpty
+                emptyText: audit.emptyPermissionsText
             )
             if !audit.unreadableFiles.isEmpty {
                 UnreadableFilesNote(files: audit.unreadableFiles)
@@ -603,16 +603,8 @@ private struct InstructionFileRow: View {
 
 private struct PermissionsSection: View {
     let profiles: [PermissionProfile]
-    let hasUnreadableFiles: Bool
-
-    /// Says only what was checked. Never call the result safe: a tool that
-    /// isn't covered, or a file that couldn't be read, may allow a lot.
-    private var emptyText: String {
-        if hasUnreadableFiles {
-            return "Installory couldn\u{2019}t read some settings files, so it can\u{2019}t say what your AI tools may do without asking."
-        }
-        return "No permission settings found for Claude Code or Codex, so they use their own defaults. Installory doesn\u{2019}t check permissions for other tools. opencode, for example, runs most actions without asking unless you change its settings."
-    }
+    /// Says only what was checked, and never calls the result safe.
+    let emptyText: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -699,6 +691,13 @@ private struct PermissionProfileRow: View {
             ForEach(Array(profile.hooks.enumerated()), id: \.offset) { _, hook in
                 hookLine(hook)
             }
+            if profile.disableAllHooks, !profile.hooks.isEmpty {
+                PermissionLine(
+                    systemImage: "bolt.slash",
+                    text: "These commands are switched off in this file, so they don't run",
+                    isRisky: false
+                )
+            }
         }
         .padding(16)
     }
@@ -757,7 +756,7 @@ private struct PermissionProfileRow: View {
         return VStack(alignment: .leading, spacing: 3) {
             PermissionLine(
                 systemImage: "bolt.fill",
-                text: "Runs automatically: \(trigger.prefix(1).lowercased() + trigger.dropFirst())\(matcher)",
+                text: "\(profile.disableAllHooks ? "Switched off" : "Runs automatically"): \(trigger.prefix(1).lowercased() + trigger.dropFirst())\(matcher)",
                 isRisky: false
             )
             ForEach(hook.commands, id: \.self) { command in
