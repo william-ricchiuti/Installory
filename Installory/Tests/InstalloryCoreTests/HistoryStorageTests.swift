@@ -210,4 +210,102 @@ struct HistoryStorageTests {
         #expect(try opened.database.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM packages") } == 0)
         #expect(try Database.openReplacingDamaged(directory: folder).damagedCopy == nil)
     }
+
+    @Test("notes and snapshots that can still be read come along to the new database")
+    func damagedDatabaseKeepsNotes() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("installory.db")
+        let snapshot = Snapshot(id: UUID(), createdAt: t0, reason: .manual, note: "before the upgrade",
+                                payload: SnapshotPayload(managers: [.brew: [SnapshotPackage(name: "jq", version: "1.7", qualifier: nil, isExplicit: true)]]))
+        let historyPage: Int
+        do {
+            let database = try Database(directory: folder)
+            try database.pool.write { db in
+                try PackageUserState(packageId: "brew::jq", isHidden: true, isPinned: true, note: "keep this", updatedAt: t0).insert(db)
+                // A value of the wrong kind must be skipped, not crash the app.
+                try db.execute(sql: "INSERT INTO package_user_state VALUES ('brew::bad', x'ff', 0, 'x', 1)")
+                try snapshot.insert(db)
+                // As if written by 1.6.1, so opening has to read the history table.
+                try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier LIKE 'v7%'")
+            }
+            historyPage = try #require(try database.pool.read {
+                try Int.fetchOne($0, sql: "SELECT rootpage FROM sqlite_master WHERE name = 'provenance_evidence'")
+            })
+            try database.emptyJournal()
+            try database.pool.close()
+        }
+        var bytes = try Data(contentsOf: file)
+        let pageSize = 4096
+        bytes.replaceSubrange((historyPage - 1) * pageSize..<historyPage * pageSize, with: Data(repeating: 0xFF, count: pageSize))
+        try bytes.write(to: file)
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
+
+        let opened = try Database.openReplacingDamaged(directory: folder)
+        let copy = try #require(opened.damagedCopy)
+        let kept = try Data(contentsOf: copy)
+        #expect(kept.count >= bytes.count)
+        #expect(kept[(historyPage - 1) * pageSize..<historyPage * pageSize].allSatisfy { $0 == 0xFF })
+        try opened.database.pool.read { db in
+            let states = try PackageUserState.fetchAll(db)
+            #expect(states.map(\.packageId) == ["brew::jq"])
+            #expect(states.first?.note == "keep this")
+            #expect(states.first?.isPinned == true)
+            let restored = try Snapshot.fetchAll(db)
+            #expect(restored.map(\.id) == [snapshot.id])
+            #expect(restored.first?.note == "before the upgrade")
+            #expect(restored.first?.payload.managers[.brew]?.first?.name == "jq")
+        }
+    }
+
+    @Test("one unreadable history row doesn't hide all the others after an upgrade")
+    func unreadableHistoryRowIsDropped() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            let pool = try DatabasePool(path: folder.appendingPathComponent("installory.db").path)
+            try Migrations.makeMigrator().migrate(pool, upTo: "v6_redact_stored_history")
+            try await pool.write { [self] db in
+                for id in ["brew::jq", "brew::fd", "brew::eza"] {
+                    try db.execute(sql: """
+                        INSERT INTO packages (id, manager, name, version, installed_at_confidence, last_seen)
+                        VALUES (?, 'brew', ?, '1', 'high', 1700000000)
+                        """, arguments: [id, String(id.dropFirst(6))])
+                }
+                try db.execute(sql: "INSERT INTO provenance_evidence VALUES ('brew::jq', '{\"packageId\":', 1, 'high')")
+                // The row and its payload name different packages.
+                try db.execute(sql: "INSERT INTO provenance_evidence VALUES ('brew::eza', ?, 1, 'high')",
+                               arguments: [storedPayload(id: "brew::gone", command: "brew install eza", commandAt: 1_699_999_990, prompt: "")])
+                try db.execute(sql: "INSERT INTO provenance_evidence VALUES ('brew::fd', ?, 1, 'high')",
+                               arguments: [storedPayload(id: "brew::fd", command: "brew install fd", commandAt: 1_699_999_990, prompt: "")])
+            }
+            try pool.close()
+        }
+        let all = try await ProvenanceDAO(database: Database(directory: folder)).fetchAll()
+        #expect(all.contains { $0.packageId == "brew::fd" && $0.claudeCodeContext != nil })
+        #expect(!all.contains { $0.packageId == "brew::jq" })
+    }
+
+    @Test("history cleared while something was reading is gone from the files after the next start")
+    func clearedWhileReading() async throws {
+        let folder = try temporaryFolder()
+        let crashed = try temporaryFolder()
+        defer { for url in [folder, crashed] { try? FileManager.default.removeItem(at: url) } }
+        let database = try Database(directory: folder)
+        try await database.pool.write { [marker] db in
+            try db.execute(sql: "INSERT INTO provenance_file_cache VALUES ('codex', '/x', 1, 1, ?)", arguments: [Data(marker.utf8)])
+        }
+        let snapshot = try database.pool.makeSnapshot()
+        try await ProvenanceDAO(database: database).deleteAll()
+        #expect(try fileText(in: folder).contains(marker))
+        // The app is killed: the files stay as they are.
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        where !file.lastPathComponent.hasSuffix("-shm") {
+            try FileManager.default.copyItem(at: file, to: crashed.appendingPathComponent(file.lastPathComponent))
+        }
+        withExtendedLifetime(snapshot) {}
+        let reopened = try Database(directory: crashed)
+        #expect(try !fileText(in: crashed).contains(marker))
+        withExtendedLifetime(reopened) {}
+    }
 }

@@ -185,10 +185,19 @@ public enum Migrations {
             if let evidence = try? ProvenanceEvidence(row: row),
                let name = row["name"] as String?,
                let manager = (row["manager"] as String?).flatMap(PackageManager.init(rawValue:)) {
-                try evidence.cleanedForStorage(packageName: name, manager: manager).update(db)
+                let cleaned = evidence.cleanedForStorage(packageName: name, manager: manager)
+                if cleaned.packageId == packageID {
+                    try cleaned.update(db)
+                    continue
+                }
+            }
+            // One row that can't be decoded makes loading all of them fail, so
+            // it is dropped; it is found again if the logs still show it.
+            guard (try? ProvenanceEvidence(row: row)) != nil else {
+                try db.execute(sql: "DELETE FROM provenance_evidence WHERE package_id = ?", arguments: [packageID])
                 continue
             }
-            // A payload the current model can't decode: blank its free text.
+            // From a package manager this version doesn't know: blank its free text.
             let payload: String = row["payload"]
             let object = payload.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
             let text = object

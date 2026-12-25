@@ -34,6 +34,9 @@ public final class Database: Sendable {
         // Not being able to tidy up is no reason to refuse to open; it is
         // tried again on the next launch.
         try? wipeLeftoversOnce()
+        // Clearing history can't empty the journal while something is reading,
+        // and the app may quit without closing the database.
+        try? emptyJournal()
     }
 
     /// Databases written before `secure_delete` was on still hold erased text
@@ -58,7 +61,9 @@ public final class Database: Sendable {
     }
 
     /// Opens the database like ``init(directory:)``. When the file is damaged
-    /// it is moved aside (never deleted) and a new, empty one is started.
+    /// it is moved aside (never deleted) and a new one is started, with the
+    /// notes and snapshots that can still be read. The rest of the file can be
+    /// scanned again; those can't.
     ///
     /// - Returns: The database, and where the damaged file went, if it was damaged.
     public static func openReplacingDamaged(
@@ -87,7 +92,59 @@ public final class Database: Sendable {
                 try FileManager.default.moveItem(at: side, to: URL(fileURLWithPath: copy.path + suffix))
             }
             try FileManager.default.moveItem(at: original, to: copy)
-            return (try Database(directory: directory), copy)
+            let database = try Database(directory: directory)
+            // The new file works without them, so a failure here is no reason
+            // to refuse to open.
+            try? database.recoverUserData(from: copy)
+            return (database, copy)
         }
+    }
+
+    /// Copies what a person made themselves out of a damaged database.
+    private func recoverUserData(from damaged: URL) throws {
+        var configuration = Configuration()
+        configuration.readonly = true
+        let source = try DatabaseQueue(path: damaged.path, configuration: configuration)
+        let states: [PackageUserState] = Self.readableRows(
+            of: "package_user_state",
+            text: ["package_id"], numbers: ["is_hidden", "is_pinned", "updated_at"], in: source
+        )
+        let snapshots: [Snapshot] = Self.readableRows(
+            of: "snapshots",
+            text: ["id", "reason", "payload"], numbers: ["created_at"], in: source
+        )
+        try? source.close()
+        try pool.write { db in
+            for state in states { try state.insert(db, onConflict: .ignore) }
+            for snapshot in snapshots { try snapshot.insert(db, onConflict: .ignore) }
+        }
+    }
+
+    /// Reads from both ends of the table, because reading stops at a damaged page.
+    /// Rows whose columns don't hold the expected kind of value are left out:
+    /// decoding them would stop the app.
+    private static func readableRows<Record: FetchableRecord>(
+        of table: String,
+        text: [String],
+        numbers: [String],
+        in source: DatabaseQueue
+    ) -> [Record] {
+        let isSound = (text.map { "typeof(\($0)) = 'text'" }
+            + numbers.map { "typeof(\($0)) IN ('integer', 'real')" }
+            + ["typeof(note) IN ('text', 'null')"]).joined(separator: " AND ")
+        var found: [Int64: Record] = [:]
+        for order in ["ASC", "DESC"] {
+            let finished: Void? = try? source.read { db in
+                let rows = try Row.fetchCursor(db, sql: """
+                    SELECT rowid AS source_rowid, * FROM \(table) WHERE \(isSound) ORDER BY rowid \(order)
+                    """)
+                while let row = try rows.next() {
+                    let rowID: Int64 = row["source_rowid"]
+                    if let record = try? Record(row: row) { found[rowID] = record }
+                }
+            }
+            if finished != nil { break }
+        }
+        return found.sorted { $0.key < $1.key }.map(\.value)
     }
 }
