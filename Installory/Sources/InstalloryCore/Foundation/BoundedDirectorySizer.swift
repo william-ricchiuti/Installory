@@ -61,17 +61,22 @@ struct BoundedDirectorySizer {
 
     private let directoryAccess: any DirectoryAccessProvider
     private let limits: DirectorySizeLimits
+    private let skipping: @Sendable (URL) -> Bool
     private let clock: ContinuousClock
     private let scanStartedAt: ContinuousClock.Instant
     private var scanEntries = 0
     private var scanBytes: Int64 = 0
 
+    /// - Parameter skipping: folders and files inside a measured tree that are
+    ///   never looked at. Their bytes are left out of the total.
     init(
         directoryAccess: any DirectoryAccessProvider,
-        limits: DirectorySizeLimits = .default
+        limits: DirectorySizeLimits = .default,
+        skipping: @escaping @Sendable (URL) -> Bool = { _ in false }
     ) {
         self.directoryAccess = directoryAccess
         self.limits = limits
+        self.skipping = skipping
         let clock = ContinuousClock()
         self.clock = clock
         self.scanStartedAt = clock.now
@@ -127,9 +132,12 @@ struct BoundedDirectorySizer {
             let metadata: FileSystemItemMetadata
             do {
                 metadata = try directoryAccess.metadata(at: url)
-            } catch let error as CocoaError where error.code == .fileNoSuchFile {
-                if case .file = item.rootKind { continue }
-                return .incomplete(.unreadable)
+            } catch where isMissingItem(error) {
+                // A listed file can be gone by the time it's measured (a tool
+                // that is running rewrites its own files). It takes no space.
+                // A tree whose top folder is missing has no known size.
+                if case .tree = item.rootKind { return .incomplete(.unreadable) }
+                continue
             } catch {
                 return .incomplete(.unreadable)
             }
@@ -167,6 +175,8 @@ struct BoundedDirectorySizer {
                 let children: [URL]
                 do {
                     children = try directoryAccess.contentsOfDirectory(at: url)
+                } catch where item.rootKind == nil && isMissingItem(error) {
+                    continue
                 } catch {
                     return .incomplete(.unreadable)
                 }
@@ -177,6 +187,7 @@ struct BoundedDirectorySizer {
                     return .incomplete(reason)
                 }
                 pending.append(contentsOf: children
+                    .filter { !skipping($0) }
                     .sorted { $0.standardizedFileURL.path > $1.standardizedFileURL.path }
                     .map { PendingItem(url: $0, rootKind: nil) })
 

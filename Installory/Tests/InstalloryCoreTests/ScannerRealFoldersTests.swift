@@ -1,0 +1,190 @@
+import Foundation
+import Testing
+@testable import InstalloryCore
+
+/// Folder layouts that real tools leave behind, written to a temporary folder
+/// and read back through the provider the app uses.
+@Suite("Scanners on real folder layouts")
+struct ScannerRealFoldersTests {
+    /// A temporary home folder, removed when the value goes away.
+    final class TemporaryHome {
+        let base: URL
+        let url: URL
+
+        init() throws {
+            base = FileManager.default.temporaryDirectory
+                .resolvingSymlinksInPath()
+                .appendingPathComponent("installory-\(UUID().uuidString)")
+            url = base.appendingPathComponent("home")
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+
+        deinit { try? FileManager.default.removeItem(at: base) }
+
+        func write(_ path: String, _ text: String = "x", daysAgo: Double? = nil) throws {
+            let file = url.appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try Data(text.utf8).write(to: file)
+            if let daysAgo { try setAge(path, daysAgo: daysAgo) }
+        }
+
+        func setAge(_ path: String, daysAgo: Double) throws {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-daysAgo * 86_400)],
+                ofItemAtPath: url.appendingPathComponent(path).path
+            )
+        }
+
+        func link(_ path: String, to target: String) throws {
+            let link = url.appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: link.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try FileManager.default.createSymbolicLink(
+                at: link, withDestinationURL: url.appendingPathComponent(target)
+            )
+        }
+
+        func remove(_ path: String) throws {
+            try FileManager.default.removeItem(at: url.appendingPathComponent(path))
+        }
+
+        func addExtension(_ root: String, publisher: String, name: String, version: String, suffix: String = "") throws {
+            try write(
+                "\(root)/\(publisher).\(name)-\(version)\(suffix)/package.json",
+                #"{"name":"\#(name)","publisher":"\#(publisher)","version":"\#(version)"}"#
+            )
+        }
+
+        func addSkill(_ path: String, description: String = "Does a thing") throws {
+            try write("\(path)/SKILL.md", "---\nname: x\ndescription: \(description)\n---\n")
+        }
+    }
+
+    /// Refuses everything under some folders, the way the sandbox does for a
+    /// folder that isn't granted.
+    struct RefusingProvider: DirectoryAccessProvider {
+        let base = SystemDirectoryAccessProvider()
+        let refused: [URL]
+
+        private func check(_ url: URL) throws {
+            let path = url.standardizedFileURL.path
+            if refused.contains(where: { path == $0.path || path.hasPrefix($0.path + "/") }) {
+                throw CocoaError(.fileReadNoPermission)
+            }
+        }
+
+        func contentsOfDirectory(at url: URL) throws -> [URL] {
+            try check(url)
+            return try base.contentsOfDirectory(at: url)
+        }
+        func data(contentsOf url: URL) throws -> Data {
+            try check(url)
+            return try base.data(contentsOf: url)
+        }
+        func fileExists(at url: URL) -> Bool { base.fileExists(at: url) }
+        func modificationDate(at url: URL) -> Date? { base.modificationDate(at: url) }
+        func metadata(at url: URL) throws -> FileSystemItemMetadata { try base.metadata(at: url) }
+    }
+
+    /// Scans, then merges the result the way the app does.
+    private func rescan(
+        _ scanner: any PackageScanner,
+        lastKnown: [Package],
+        directoryAccess: any DirectoryAccessProvider = SystemDirectoryAccessProvider()
+    ) async -> (status: ScannerStatus?, packages: [Package]) {
+        let coordinator = ScanCoordinator(
+            scanners: [scanner], lastKnown: lastKnown, directoryAccess: directoryAccess
+        )
+        var result: (ScannerStatus?, [Package]) = (nil, lastKnown)
+        for await event in await coordinator.scan() {
+            if case let .scannerFinished(_, status, packages) = event {
+                result = (status, ScanInventoryReconciler.reconcile(
+                    existing: lastKnown,
+                    scanned: packages,
+                    managedManagers: scanner.managedPackageManagers,
+                    status: status
+                ))
+            }
+        }
+        return result
+    }
+
+    // MARK: - Projects
+
+    private func projects(_ home: TemporaryHome, granting root: URL? = nil) async throws -> [ProjectWorkspace] {
+        try await ProjectWorkspaceScanner(grantedURLs: [root ?? home.url], homeDirectory: home.url).scan()
+    }
+
+    @Test("a project committed or edited today isn't shown as old")
+    func projectDates() async throws {
+        let home = try TemporaryHome()
+        for project in ["committed", "edited"] {
+            try home.write("\(project)/package.json", "{}", daysAgo: 200)
+            try home.write("\(project)/src/index.ts", daysAgo: project == "edited" ? 0 : 200)
+            try home.setAge("\(project)/src", daysAgo: 200)
+        }
+        try home.write("committed/.git/logs/HEAD")
+        try home.write("old/package.json", "{}", daysAgo: 200)
+        let found = try await projects(home)
+        #expect(found.filter { ProjectWorkspaceAnalysis.isStale($0, now: Date(), threshold: 90 * 86_400) }.map(\.name) == ["old"])
+        #expect(found.count == 3)
+    }
+
+    @Test("tool folders and hidden folders in home are not projects")
+    func toolFolders() async throws {
+        let home = try TemporaryHome()
+        try home.write(".nvm/package.json", "{}")
+        try home.write(".oh-my-zsh/.git/HEAD")
+        try home.write("work/package.json", "{}")
+        #expect(try await projects(home).map(\.name) == ["work"])
+        #expect(try await projects(home, granting: home.url.appendingPathComponent(".nvm")).isEmpty)
+    }
+
+    @Test("folders holding keys and passwords are never opened, whatever was granted")
+    func secretFolders() async throws {
+        let home = try TemporaryHome()
+        let secret = [".ssh", ".gnupg", ".password-store", ".aws", ".kube", ".docker"]
+        for name in secret {
+            try home.write("\(name)/.git/HEAD")
+            try home.write("work/\(name)/package.json", "{}")
+        }
+        try home.write("work/package.json", "{}")
+        let grants = [home.url, home.base, home.url.appendingPathComponent("work")]
+            + secret.map { home.url.appendingPathComponent($0) }
+        for grant in grants {
+            let trace = DirectoryAccessTrace()
+            let access = TracingDirectoryAccessProvider(base: SystemDirectoryAccessProvider(), trace: trace)
+            _ = try await ProjectWorkspaceScanner(
+                roots: [grant], directoryAccess: access, homeDirectory: home.url
+            ).scan()
+            let opened = trace.entries.filter { entry in
+                (entry.operation == .contents || entry.operation == .data)
+                    && !Set(entry.url.pathComponents).isDisjoint(with: secret)
+            }
+            #expect(opened.isEmpty, "granting \(grant.path) opened \(opened.map(\.url.path))")
+        }
+    }
+
+    @Test("a grant above home, or a linked path to it, never makes home a project")
+    func grantAboveHome() async throws {
+        let home = try TemporaryHome()
+        try home.write("package.json", "{}")
+        try home.write("Documents/taxes.pdf")
+        try home.write("work/package.json", "{}")
+        try FileManager.default.createSymbolicLink(
+            at: home.base.appendingPathComponent("alias"), withDestinationURL: home.url
+        )
+        for grant in [home.base, home.base.deletingLastPathComponent(), home.base.appendingPathComponent("alias")] {
+            let trace = DirectoryAccessTrace()
+            let access = TracingDirectoryAccessProvider(base: SystemDirectoryAccessProvider(), trace: trace)
+            let found = try await ProjectWorkspaceScanner(
+                roots: [grant], directoryAccess: access, homeDirectory: home.url
+            ).scan()
+            #expect(!found.contains { $0.name == "home" || $0.name == "alias" }, "granting \(grant.path)")
+            #expect(!trace.entries.contains { $0.url.path.contains("/Documents") }, "granting \(grant.path)")
+        }
+    }
+}
