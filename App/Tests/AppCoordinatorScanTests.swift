@@ -432,4 +432,15 @@ struct AppCoordinatorScanTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(await store.note(for: "brew::ffmpeg") == "note 50")
     }
+
+    // MARK: Folder paths
+
+    @Test("A path no allowed folder covers isn't reported as gone")
+    func uncoveredPathIsNotMissing() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = AppCoordinator(dataDirectoryOverride: directory)
+        let path = URL(fileURLWithPath: "/installory-test-\(UUID().uuidString)/tool")
+        #expect(coordinator.packageInstallPathStatus(at: path) == .notAllowed)
+    }
 }

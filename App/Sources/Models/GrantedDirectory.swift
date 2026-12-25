@@ -32,6 +32,13 @@ struct GrantedDirectory: Identifiable, Sendable {
         } else if path == "/Applications" || path.hasPrefix("\(home)/Applications") {
             return "Mac App Store"
         }
-        return "All managers"
+        if let known = CanonicalDirectory.all(isAppleSilicon: true).first(where: { $0.path == path }) {
+            return known.subtitle
+        }
+        // Only a folder that holds the home folder can show every tool in it.
+        if GrantedPathResolver.deepestCoveringPath(for: home, among: [path]) != nil {
+            return "Every tool in your home folder"
+        }
+        return "Projects and tools inside it"
     }
 }

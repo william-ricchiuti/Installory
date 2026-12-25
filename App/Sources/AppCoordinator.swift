@@ -1364,18 +1364,38 @@ final class AppCoordinator {
 
     @discardableResult
     func grantDirectory(suggestedPath: String) async -> Bool {
-        guard await folderAccess.requestAccess(to: URL(fileURLWithPath: suggestedPath)) != nil else {
-            return false
-        }
-        Task { await refresh() }
-        return true
+        await requestFolder(URL(fileURLWithPath: suggestedPath))
     }
 
     @discardableResult
     func grantCustomDirectory() async -> Bool {
-        guard await folderAccess.requestAccess(to: nil) != nil else { return false }
+        await requestFolder(nil)
+    }
+
+    /// Asks for one folder, then scans it. During a scan, `refresh()` makes the
+    /// running scan go round again, so the new folder is never left out.
+    private func requestFolder(_ suggestedURL: URL?) async -> Bool {
+        guard await folderAccess.requestAccess(to: suggestedURL) != nil else {
+            if folderAccess.lastRequestFailed {
+                actionError = "Couldn\u{2019}t keep access to that folder. Try allowing it again."
+            }
+            return false
+        }
+        if isDemoMode { scanAfterDemo = true }
         Task { await refresh() }
         return true
+    }
+
+    /// Takes back one folder. Results that came from it stay until the next
+    /// scan, except projects, whose folders Installory can no longer open.
+    func removeFolderAccess(path: String) {
+        let coveredHome = provenanceAccessGranted
+        folderAccess.remove(path: path)
+        if coveredHome, !provenanceAccessGranted {
+            stopInstallHistoryCollection()
+        }
+        projectWorkspaces.removeAll { folderAccess.grantedPath(covering: $0.path.path) == nil }
+        if isScanning { rescanRequested = true }
     }
 
     func persistUIPreferences() {
@@ -1522,6 +1542,12 @@ final class AppCoordinator {
     /// security-scoped bookmark is active.
     func packageInstallPathExists(at installPath: URL) -> Bool {
         folderAccess.grantedItemExists(at: installPath)
+    }
+
+    /// Whether a package path is there, gone, or simply not visible to
+    /// Installory because no allowed folder covers it.
+    func packageInstallPathStatus(at installPath: URL) -> InstallPathStatus {
+        folderAccess.itemStatus(at: installPath)
     }
 
     /// Reveals an external package path without extending or persisting access.
@@ -1820,8 +1846,7 @@ final class AppCoordinator {
     /// `~/.local/share/fish/fish_history`, `~/.claude/projects/`,
     /// `~/.codex/sessions/`, and `~/.local/share/opencode/opencode.db`.
     func requestProvenanceAccess() async {
-        let homeDir = UserHome.directory
-        _ = await folderAccess.requestAccess(to: homeDir)
+        _ = await requestFolder(UserHome.directory)
     }
 
     /// Removes exactly the narrowest grant that covers the home directory.
@@ -1830,10 +1855,10 @@ final class AppCoordinator {
     /// Safe to call outside of an active scan (the Revoke button is shown only
     /// when the toggle is ON and the toggle is disabled while scanning).
     func revokeProvenanceAccess() {
-        stopInstallHistoryCollection()
         let homePath = UserHome.directory.path
         guard let storedPath = folderAccess.grantedPath(covering: homePath) else { return }
-        folderAccess.remove(path: storedPath)
+        stopInstallHistoryCollection()
+        removeFolderAccess(path: storedPath)
     }
 
     /// Deletes all rows from `provenance_evidence` and clears the in-memory cache.

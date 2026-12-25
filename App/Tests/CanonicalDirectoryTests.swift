@@ -34,6 +34,17 @@ struct CanonicalDirectoryTests {
         #expect(GrantedDirectory(path: directory.path, bookmark: Data()).managersUnlocked == "uv tools, pip")
     }
 
+    @Test("A granted folder only claims the tools it can show")
+    func grantedFolderDescriptions() {
+        let home = UserHome.directory.path
+        func text(_ path: String) -> String {
+            GrantedDirectory(path: path, bookmark: Data()).managersUnlocked
+        }
+        #expect(text(home) == "Every tool in your home folder")
+        #expect(text(home + "/.claude/skills") == "Agent Skills")
+        #expect(text(home + "/Projects") == "Projects and tools inside it")
+    }
+
     @Test("UV-F1: uv manager has concise accessible display metadata")
     func uvDisplayMetadata() {
         #expect(PackageManager.uv.displayName == "uv tools")
