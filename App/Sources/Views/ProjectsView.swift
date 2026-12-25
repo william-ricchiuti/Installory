@@ -42,7 +42,7 @@ struct ProjectsView: View {
             Section {
                 ForEach(workspaces) { workspace in
                     WorkspaceRow(workspace: workspace) {
-                        _ = coordinator.folderAccess.revealGrantedItemInFinder(
+                        coordinator.folderAccess.revealGrantedItemInFinder(
                             at: workspace.path
                         )
                     }
@@ -59,7 +59,9 @@ struct ProjectsView: View {
 
 private struct WorkspaceRow: View {
     let workspace: ProjectWorkspace
-    let reveal: () -> Void
+    /// Returns false when Finder can't show the folder.
+    let reveal: () -> Bool
+    @State private var revealFailed = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -85,13 +87,21 @@ private struct WorkspaceRow: View {
 
             Spacer(minLength: 0)
 
-            Button("Reveal in Finder", systemImage: "folder") {
-                reveal()
+            Button(revealFailed ? "Not Available" : "Reveal in Finder", systemImage: "folder") {
+                revealFailed = !reveal()
             }
             .buttonStyle(.borderless)
             .font(.caption)
-            .help("Reveal \(workspace.name) in Finder")
-            .accessibilityLabel("Reveal \(workspace.name) in Finder")
+            .help(
+                revealFailed
+                    ? "Installory can\u{2019}t open this folder. It may have moved or been deleted. Click to try again."
+                    : "Reveal \(workspace.name) in Finder"
+            )
+            .accessibilityLabel(
+                revealFailed
+                    ? "\(workspace.name) is not available in Finder. Try again"
+                    : "Reveal \(workspace.name) in Finder"
+            )
         }
         .padding(.vertical, 2)
     }

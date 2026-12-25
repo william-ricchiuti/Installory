@@ -213,8 +213,19 @@ struct PackageListView: View {
         return "Scanning \(names.joined(separator: ", "))…"
     }
 
+    @ViewBuilder
     private var noMatchState: some View {
-        ContentUnavailableView.search(text: coordinator.searchQuery)
+        if coordinator.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Nothing was searched for: a manager whose scan failed, or a
+            // section where every row is hidden.
+            ContentUnavailableView {
+                Label("Nothing to Show Here", systemImage: "shippingbox")
+            } description: {
+                Text("These packages are hidden, or the last scan of this package manager didn\u{2019}t finish.")
+            }
+        } else {
+            ContentUnavailableView.search(text: coordinator.searchQuery)
+        }
     }
 
     // MARK: - Package list
