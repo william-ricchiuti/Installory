@@ -242,7 +242,7 @@ struct OnboardingView: View {
                 }
             }
             .toggleStyle(.switch)
-            .disabled(!toggleState.isEnabled || coordinator.isScanning)
+            .disabled(!toggleState.isEnabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityHint(
                 toggleState.isEnabled

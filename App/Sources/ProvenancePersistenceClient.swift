@@ -10,22 +10,27 @@ struct ProvenancePersistenceClient: Sendable {
     let fetchAll: @Sendable () async throws -> [ProvenanceEvidence]
     let upsertAll: @Sendable ([ProvenanceEvidence]) async throws -> Void
     let deleteAll: @Sendable () async throws -> Void
+    /// True while anything is stored, including rows for packages that are gone.
+    let hasStoredHistory: @Sendable () async throws -> Bool
 
     init(
         fetchAll: @escaping @Sendable () async throws -> [ProvenanceEvidence],
         upsertAll: @escaping @Sendable ([ProvenanceEvidence]) async throws -> Void,
-        deleteAll: @escaping @Sendable () async throws -> Void
+        deleteAll: @escaping @Sendable () async throws -> Void,
+        hasStoredHistory: (@Sendable () async throws -> Bool)? = nil
     ) {
         self.fetchAll = fetchAll
         self.upsertAll = upsertAll
         self.deleteAll = deleteAll
+        self.hasStoredHistory = hasStoredHistory ?? { try await !fetchAll().isEmpty }
     }
 
     init(dao: ProvenanceDAO) {
         self.init(
             fetchAll: { try await dao.fetchAll() },
             upsertAll: { try await dao.upsertAll($0) },
-            deleteAll: { try await dao.deleteAll() }
+            deleteAll: { try await dao.deleteAll() },
+            hasStoredHistory: { try await dao.hasStoredHistory() }
         )
     }
 }

@@ -136,6 +136,50 @@ struct AppCoordinatorScanTests {
         return false
     }
 
+    // MARK: What Home and Settings say
+
+    @Test("A tool whose scan failed is named as not checked on Home")
+    func failedScanIsACoverageGap() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = AppCoordinator(
+            dataDirectoryOverride: directory,
+            scannersOverride: { _ in [FakeScanner { throw UserStateTestError() }] }
+        )
+        await coordinator.hydratePersistedState()
+        await coordinator.scan()
+        #expect(coordinator.checkupInput(pathComponents: []).coverageGaps.contains(.other("Homebrew")))
+
+        coordinator.enterDemoMode()
+        #expect(coordinator.checkupInput(pathComponents: []).coverageGaps.isEmpty)
+    }
+
+    @Test("Saved install history can be erased even when tracing is off")
+    func storedHistoryIsNoticedAndErased() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let rows = PassCounter()
+        rows.count = 1
+        let coordinator = AppCoordinator(
+            dataDirectoryOverride: directory,
+            provenancePersistenceOverride: ProvenancePersistenceClient(
+                fetchAll: { [] },
+                upsertAll: { _ in },
+                deleteAll: { await MainActor.run { rows.count = 0 } },
+                hasStoredHistory: { await MainActor.run { rows.count > 0 } }
+            )
+        )
+        await coordinator.hydratePersistedState()
+        #expect(!coordinator.hasStoredInstallHistory)
+        await coordinator.checkStoredInstallHistory()
+        #expect(coordinator.hasStoredInstallHistory)
+
+        await coordinator.clearProvenanceEvidence()
+        #expect(!coordinator.hasStoredInstallHistory)
+        await coordinator.checkStoredInstallHistory()
+        #expect(!coordinator.hasStoredInstallHistory)
+    }
+
     // MARK: Folder allowed during a scan
 
     @Test("A folder allowed while a scan is running is scanned before that scan ends")

@@ -1981,6 +1981,23 @@ final class AppCoordinator {
         removeFolderAccess(path: storedPath)
     }
 
+    /// True while install history is saved on disk, even when tracing is off, so
+    /// Settings can always offer to erase it.
+    private(set) var hasStoredInstallHistory = false
+
+    /// Looks on disk whether there is saved install history to erase.
+    func checkStoredInstallHistory() async {
+        guard !isDemoMode, let persistence = provenancePersistence else {
+            hasStoredInstallHistory = false
+            return
+        }
+        let session = sessionGeneration
+        // When the check fails, offer the button: a failed erase says so.
+        let isStored = (try? await persistence.hasStoredHistory()) ?? true
+        guard session == sessionGeneration else { return }
+        hasStoredInstallHistory = isStored
+    }
+
     /// Deletes all rows from `provenance_evidence` and clears the in-memory cache.
     /// Called when the user turns off provenance collection and confirms they want
     /// to erase stored install history.
@@ -1997,6 +2014,7 @@ final class AppCoordinator {
             try await persistence.deleteAll()
             provenanceByPackageId = [:]
             installHistoryReadAt = nil
+            hasStoredInstallHistory = false
             actionError = nil
         } catch {
             actionError = "Couldn't erase install history. Your saved evidence is still on disk. \(error.localizedDescription)"
@@ -2340,11 +2358,17 @@ final class AppCoordinator {
     /// Cancels any running install-history collection and waits until it has
     /// stopped, so nothing it would write can land after the caller proceeds.
     func cancelInstallHistoryCollection() async {
-        guard let task = installHistoryTask else { return }
-        task.cancel()
-        await task.value
-        installHistoryTask = nil
-        isCollectingInstallHistory = false
+        // Turning history off and on again while this waits starts another
+        // collection, which has to stop too.
+        while let task = installHistoryTask {
+            let generation = installHistoryGeneration
+            task.cancel()
+            await task.value
+            if generation == installHistoryGeneration {
+                installHistoryTask = nil
+                isCollectingInstallHistory = false
+            }
+        }
     }
 
     private func collectInstallHistory(cacheGate: GatedProvenanceFileCacheStore?) async {

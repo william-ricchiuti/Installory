@@ -140,6 +140,16 @@ private struct PrivacyTab: View {
     @Environment(AppCoordinator.self) private var coordinator
     @State private var showClearEvidenceConfirmation = false
 
+    /// Looks again when a scan, a collection or sample data starts or ends.
+    private var storedHistoryCheckKey: String {
+        [
+            coordinator.isScanning,
+            coordinator.isCollectingInstallHistory,
+            coordinator.isDemoMode,
+            coordinator.provenanceByPackageId.isEmpty,
+        ].map { "\($0)" }.joined(separator: "|")
+    }
+
     var body: some View {
         @Bindable var coordinator = coordinator
         Form {
@@ -218,6 +228,15 @@ private struct PrivacyTab: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+
+                if coordinator.hasStoredInstallHistory, !coordinator.isDemoMode {
+                    Button("Clear Stored History\u{2026}", role: .destructive) {
+                        showClearEvidenceConfirmation = true
+                    }
+                    Text("Erases what Installory saved about how packages were installed. Your own shell history and session logs stay as they are.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } header: {
                 Text("Install History")
             }
@@ -240,6 +259,9 @@ private struct PrivacyTab: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: storedHistoryCheckKey) {
+            await coordinator.checkStoredInstallHistory()
+        }
         .onChange(of: coordinator.provenanceCollection) { _, newValue in
             coordinator.persistSettings()
             if !newValue {
@@ -257,7 +279,9 @@ private struct PrivacyTab: View {
             }
             Button("Keep History", role: .cancel) {}
         } message: {
-            Text("Installory will no longer trace how packages were installed. Stored evidence will be deleted from the local cache.")
+            Text(coordinator.provenanceCollection
+                ? "Installory deletes what it saved. Tracing stays on, so the next scan reads your history again."
+                : "Installory no longer traces how packages were installed. This also deletes what it saved.")
         }
     }
 }
