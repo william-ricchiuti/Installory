@@ -53,7 +53,9 @@ public struct CodexLogCollector: Sendable {
             .appendingPathComponent(".codex")
             .appendingPathComponent("sessions")
 
-        let yearDirs = (try? directoryAccess.contentsOfDirectory(at: sessionsURL)) ?? []
+        let listedYears = try? directoryAccess.contentsOfDirectory(at: sessionsURL)
+        if listedYears == nil, directoryAccess.fileExists(at: sessionsURL) { report.filesNotFullyRead += 1 }
+        let yearDirs = listedYears ?? []
 
         var budget = ProvenanceScanBudget(limits: limits)
         var cacheSession = ProvenanceFileCacheSession<CachedAgentInstall<ProvenanceEvidence.CodexContext>>(
@@ -116,6 +118,7 @@ public struct CodexLogCollector: Sendable {
                 : nil
             if let cached = cacheSession.records(for: fileURL, stamp: stamp) {
                 report.cacheHits += 1
+                noteCoverage(of: fileURL, isWhole: SessionBytes.readsWhole(size: stamp?.size, maximumBytes: maximumCodexSessionBytes), in: &report)
                 results.append(contentsOf: cached.prefix(remaining).map(InstalledByCodex.init(cached:)))
                 continue
             }
@@ -126,18 +129,22 @@ public struct CodexLogCollector: Sendable {
                 report.filesSkippedForBudget += 1
                 continue
             }
-            guard let parsed = parseSession(at: fileURL, budget: &budget) else { continue }
+            guard let parsed = parseSession(at: fileURL, budget: &budget) else {
+                if !Task.isCancelled { report.filesNotFullyRead += 1 }
+                continue
+            }
             report.filesParsed += 1
+            noteCoverage(of: fileURL, isWhole: parsed.isWhole, in: &report)
             guard !Task.isCancelled else {
                 report.stopReason = .cancelled
                 break traversal
             }
             if cacheSession.isEnabled {
-                let cachedForm = parsed.map(cachedRecord(from:))
+                let cachedForm = parsed.records.map(cachedRecord(from:))
                 cacheSession.store(cachedForm, for: fileURL, stamp: stamp)
                 results.append(contentsOf: cachedForm.prefix(remaining).map(InstalledByCodex.init(cached:)))
             } else {
-                results.append(contentsOf: parsed.prefix(remaining))
+                results.append(contentsOf: parsed.records.prefix(remaining))
             }
         }
         report.bytesRead = budget.bytesRead
@@ -152,6 +159,14 @@ public struct CodexLogCollector: Sendable {
         return (results, report)
     }
 
+    private func noteCoverage(of url: URL, isWhole: Bool, in report: inout ProvenanceCollectionReport) {
+        if isWhole {
+            report.coveredSessionIds.insert(sessionIdFromFileName(url))
+        } else {
+            report.filesNotFullyRead += 1
+        }
+    }
+
     /// Redacts the context for persistence and keeps the scope hints derived
     /// from the original command.
     private func cachedRecord(from record: InstalledByCodex) -> CachedAgentInstall<ProvenanceEvidence.CodexContext> {
@@ -159,26 +174,19 @@ public struct CodexLogCollector: Sendable {
             packageName: record.packageName,
             manager: record.manager,
             context: redactor.redact(record.context),
-            qualifierHints: Array(ProvenanceCollector.cacheableQualifierHints(
-                command: record.context.bashInvocation,
-                manager: record.manager,
-                packageName: record.packageName,
-                detector: detector,
-                redactor: redactor
-            ))
+            qualifierHints: ProvenanceCollector.cacheableQualifierHints(record.qualifierHints, redactor: redactor)
         )
     }
 
     // MARK: - Per-session parsing
 
     /// Returns nil when the file could not be read.
-    private func parseSession(at url: URL, budget: inout ProvenanceScanBudget) -> [InstalledByCodex]? {
+    private func parseSession(at url: URL, budget: inout ProvenanceScanBudget) -> (records: [InstalledByCodex], isWhole: Bool)? {
         guard !Task.isCancelled,
-              let data = try? directoryAccess.data(
-                  contentsOf: url,
-                  maximumBytes: maximumCodexSessionBytes,
-                  from: .suffix
-              ) else { return nil }
+              let bytes = SessionBytes.read(url, maximumBytes: maximumCodexSessionBytes, using: directoryAccess) else {
+            return nil
+        }
+        let data = bytes.data
         budget.bytesRead += data.count
 
         let formatter = makeTimestampFormatter()
@@ -191,9 +199,12 @@ public struct CodexLogCollector: Sendable {
         // Second pass: extract exec_command install commands. Lines without
         // the tool-call marker and a package-manager token are never decoded.
         var results: [InstalledByCodex] = []
+        var callIds: [String?] = []
+        var failedCalls: Set<String> = []
 
         UTF8LineReader.forEachLineBuffer(in: data) { buffer in
             guard results.count < maximumCodexInstallRecords else { return false }
+            if !results.isEmpty, let failed = Self.failedCallId(in: buffer) { failedCalls.insert(failed) }
             guard ProvenanceLinePrefilter.codexToolCall.mayContainInstall(buffer),
                   let rawLine = UTF8LineReader.decode(buffer) else { return true }
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -208,24 +219,22 @@ public struct CodexLogCollector: Sendable {
             guard let payload = obj["payload"] as? [String: Any] else { return true }
 
             for command in Self.commands(from: payload) where !command.isEmpty {
-                let detections = detector.detect(command)
-                guard !detections.isEmpty else { continue }
-
-                let context = ProvenanceEvidence.CodexContext(
-                    sessionId: sessionId,
-                    projectPath: projectPath,
-                    sessionSummary: nil,
-                    firstUserMessage: nil,
-                    bashInvocation: command,
-                    timestamp: timestamp
-                )
-
-                for (pkgName, manager) in detections {
-                    results.append(InstalledByCodex(
-                        packageName: pkgName,
-                        manager: manager,
-                        context: context
-                    ))
+                for detection in detector.detectInstallations(command) {
+                    var record = InstalledByCodex(
+                        packageName: detection.name,
+                        manager: detection.manager,
+                        context: ProvenanceEvidence.CodexContext(
+                            sessionId: sessionId,
+                            projectPath: projectPath,
+                            sessionSummary: nil,
+                            firstUserMessage: nil,
+                            bashInvocation: detection.command,
+                            timestamp: timestamp
+                        )
+                    )
+                    record.qualifierHints = [detection.qualifierHint]
+                    results.append(record)
+                    callIds.append((payload["call_id"] ?? payload["id"]) as? String)
                     if results.count == maximumCodexInstallRecords { break }
                 }
                 if results.count == maximumCodexInstallRecords { break }
@@ -233,8 +242,53 @@ public struct CodexLogCollector: Sendable {
             return results.count < maximumCodexInstallRecords
         }
 
-        return results
+        // A call you refused, or whose command failed, installed nothing.
+        let kept = zip(results, callIds).filter { _, callId in
+            callId.map { !failedCalls.contains($0) } ?? true
+        }
+        return (kept.map(\.0), bytes.isWhole)
     }
+
+    /// The call id of an output event that says the command was refused or
+    /// ended with an error.
+    private static func failedCallId(in buffer: UnsafeRawBufferPointer) -> String? {
+        guard ProvenanceLinePrefilter.contains(buffer, "call_output"),
+              failureMarkers.contains(where: { ProvenanceLinePrefilter.contains(buffer, $0) }),
+              let line = UTF8LineReader.decode(buffer),
+              let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let payload = object["payload"] as? [String: Any],
+              (payload["type"] as? String)?.hasSuffix("call_output") == true,
+              let callId = payload["call_id"] as? String,
+              saysFailed(payload["output"]) else { return nil }
+        return callId
+    }
+
+    /// Reads the exit code Codex writes next to a command's output. Only the
+    /// first one counts, because the output itself can hold any text.
+    static func saysFailed(_ output: Any?) -> Bool {
+        if let object = output as? [String: Any] {
+            if object["success"] as? Bool == false { return true }
+            if let metadata = object["metadata"] as? [String: Any], let code = metadata["exit_code"] as? Int {
+                return code != 0
+            }
+            return saysFailed(object["content"])
+        }
+        if let blocks = output as? [[String: Any]] {
+            return saysFailed(blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
+        }
+        guard let text = output as? String else { return false }
+        if text.hasPrefix("{"), let object = jsonObject(text), object["metadata"] != nil { return saysFailed(object) }
+        let start = String(text.prefix(600))
+        if start.range(of: "rejected by user", options: .caseInsensitive) != nil
+            || start.hasPrefix("aborted") { return true }
+        guard let expression = try? NSRegularExpression(pattern: #"(?:exited with code|Exit code:) (-?\d+)"#),
+              let match = expression.firstMatch(in: start, range: NSRange(start.startIndex..., in: start)),
+              let range = Range(match.range(at: 1), in: start) else { return false }
+        return start[range] != "0"
+    }
+
+    private static let failureMarkers = ["exited with code", "exit_code", "Exit code", "rejected", "aborted", "\"success\""]
+        .map { Array($0.utf8) }
 
     // MARK: - First-pass helpers
 
@@ -294,9 +348,12 @@ public struct CodexLogCollector: Sendable {
     /// `["bash", "-lc", "brew install x"]` → `brew install x`; other arrays
     /// are joined with spaces.
     static func shellCommand(from parts: [String]) -> String {
-        let shells: Set<String> = ["bash", "sh", "zsh", "/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/env bash"]
-        if parts.count >= 3, shells.contains(parts[0]), ["-c", "-lc", "-ic", "-l", "-ilc"].contains(parts[1]) {
-            return parts[2...].joined(separator: " ")
+        let shell = parts.first?.split(whereSeparator: { $0 == "/" || $0 == " " }).last.map(String.init) ?? ""
+        if ["bash", "sh", "zsh"].contains(shell),
+           let flag = parts.dropFirst().firstIndex(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") }),
+           parts[1..<flag].allSatisfy({ $0.hasPrefix("-") }),
+           flag + 1 < parts.count {
+            return parts[flag + 1]
         }
         return parts.joined(separator: " ")
     }
@@ -305,7 +362,7 @@ public struct CodexLogCollector: Sendable {
     /// Reads `cmd` only when it is a string literal (double, single or
     /// backtick quotes without `${…}` interpolation).
     static func execToolCommands(in script: String) -> [String] {
-        let pattern = #"exec_command\(\s*\{[^{}]*?["']?\bcmd["']?\s*:\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\$]|\\.)*`)"#
+        let pattern = #"exec_command\(\s*\{(?:[^{}]|\{[^{}]*\})*?["']?\bcmd["']?\s*:\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\$]|\\.)*`)"#
         guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
         let nsScript = script as NSString
         return expression.matches(in: script, range: NSRange(location: 0, length: nsScript.length)).compactMap { match in
@@ -316,7 +373,12 @@ public struct CodexLogCollector: Sendable {
     /// Turns a JS string literal into its value. Escapes are the JSON ones.
     static func unquoteLiteral(_ literal: String) -> String? {
         guard let quote = literal.first, literal.count >= 2 else { return nil }
+        // Backtick strings can span lines; JSON needs those breaks escaped.
         var body = String(literal.dropFirst().dropLast())
+            .replacingOccurrences(of: "\\\n", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\\n")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\t", with: "\\t")
         if quote != "\"" {
             body = body
                 .replacingOccurrences(of: "\\\(quote)", with: String(quote))
@@ -394,8 +456,7 @@ public struct InstalledByCodex: Sendable, Equatable {
     public let packageName: String
     public let manager: PackageManager
     public let context: ProvenanceEvidence.CodexContext
-    /// Scope hints from the original command; set only for cached (redacted)
-    /// records, whose command text can no longer be re-classified exactly.
+    /// Scope hints from the original command line, which isn't kept.
     var qualifierHints: Set<InstallQualifierHint?>? = nil
 
     init(cached: CachedAgentInstall<ProvenanceEvidence.CodexContext>) {

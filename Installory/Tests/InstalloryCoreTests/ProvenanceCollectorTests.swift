@@ -156,12 +156,12 @@ struct ProvenanceCollectorTests {
 
     // MARK: - Confidence
 
-    @Test("Claude Code match within ±1h sets .high confidence and populates claudeCodeContext")
+    @Test("Claude Code match minutes before sets .high confidence and populates claudeCodeContext")
     func highConfidenceClaudeCode() {
         let pkg = makePackage("ffmpeg", installedAt: t0)
         let results = ProvenanceCollector(
             shellCollector: emptyShell(),
-            claudeCodeCollector: claudeCollector(command: "brew install ffmpeg", offset: 600),
+            claudeCodeCollector: claudeCollector(command: "brew install ffmpeg", offset: -120),
             codexCollector: emptyCodex(),
             opencodeCollector: emptyOpenCode()
         ).collect(packages: [pkg])
@@ -173,7 +173,7 @@ struct ProvenanceCollectorTests {
     func highConfidenceShellWithin5Min() {
         let pkg = makePackage("ffmpeg", installedAt: t0)
         let results = ProvenanceCollector(
-            shellCollector: shellCollector(commands: [("brew install ffmpeg", 200)]),
+            shellCollector: shellCollector(commands: [("brew install ffmpeg", -200)]),
             claudeCodeCollector: emptyClaude(),
             codexCollector: emptyCodex(),
             opencodeCollector: emptyOpenCode()
@@ -186,7 +186,7 @@ struct ProvenanceCollectorTests {
     func mediumConfidenceShellBeyond5Min() {
         let pkg = makePackage("ffmpeg", installedAt: t0)
         let results = ProvenanceCollector(
-            shellCollector: shellCollector(commands: [("brew install ffmpeg", 400)]),
+            shellCollector: shellCollector(commands: [("brew install ffmpeg", -400)]),
             claudeCodeCollector: emptyClaude(),
             codexCollector: emptyCodex(),
             opencodeCollector: emptyOpenCode()
@@ -267,7 +267,7 @@ struct ProvenanceCollectorTests {
     func matchUsesManagerAndNameKey() {
         let pipPkg = makePackage("git-something", manager: .pip, installedAt: t0)
         let results = ProvenanceCollector(
-            shellCollector: shellCollector(commands: [("brew install git", 100)]),
+            shellCollector: shellCollector(commands: [("brew install git", -100)]),
             claudeCodeCollector: emptyClaude(),
             codexCollector: emptyCodex(),
             opencodeCollector: emptyOpenCode()
@@ -286,7 +286,7 @@ struct ProvenanceCollectorTests {
 
         let results = ProvenanceCollector(
             shellCollector: shellCollector(commands: [
-                ("/opt/homebrew/bin/python3.11 -m pip install httpx", 60),
+                ("/opt/homebrew/bin/python3.11 -m pip install httpx", -60),
             ]),
             claudeCodeCollector: emptyClaude(),
             codexCollector: emptyCodex(),
@@ -311,7 +311,7 @@ struct ProvenanceCollectorTests {
             shellCollector: emptyShell(),
             claudeCodeCollector: claudeCollector(
                 command: "python3.11 -m pip install rich",
-                offset: 60
+                offset: -60
             ),
             codexCollector: emptyCodex(),
             opencodeCollector: emptyOpenCode()
@@ -333,8 +333,8 @@ struct ProvenanceCollectorTests {
 
         let results = ProvenanceCollector(
             shellCollector: shellCollector(commands: [
-                ("/opt/homebrew/bin/python3.11 -m pip install my_package", 180),
-                ("pip install my.package", 30),
+                ("/opt/homebrew/bin/python3.11 -m pip install my_package", -180),
+                ("pip install my.package", -30),
             ]),
             claudeCodeCollector: emptyClaude(),
             codexCollector: emptyCodex(),
@@ -364,8 +364,8 @@ struct ProvenanceCollectorTests {
 
         let results = ProvenanceCollector(
             shellCollector: shellCollector(commands: [
-                ("/opt/homebrew/bin/python3.11 -m pip install httpx", 7_200),
-                ("pip install httpx", 30),
+                ("/opt/homebrew/bin/python3.11 -m pip install httpx", -7_200),
+                ("pip install httpx", -30),
             ]),
             claudeCodeCollector: emptyClaude(),
             codexCollector: emptyCodex(),
@@ -377,8 +377,8 @@ struct ProvenanceCollectorTests {
 
     // MARK: - Nil-timestamp exclusion
 
-    @Test("nil-timestamp shell and Claude Code records are excluded from matching")
-    func nilTimestampRecordsExcluded() {
+    @Test("an agent record with no time is ignored; a shell command with no time is only named")
+    func nilTimestampRecords() {
         let pkg = makePackage("ffmpeg", installedAt: t0)
         let results = ProvenanceCollector(
             shellCollector: shellCollectorNoTimestamp(command: "brew install ffmpeg"),
@@ -386,29 +386,108 @@ struct ProvenanceCollectorTests {
             codexCollector: emptyCodex(),
             opencodeCollector: emptyOpenCode()
         ).collect(packages: [pkg])
-        #expect(results[0].installCommand == nil)
         #expect(results[0].claudeCodeContext == nil)
-        // Only fs is present → .low
-        #expect(results[0].overallConfidence == .low)
+        // Plain zsh history has the command but not when it ran.
+        #expect(results[0].installCommand?.command == "brew install ffmpeg")
+        #expect(results[0].installCommand?.timestamp == nil)
+        #expect(results[0].overallConfidence == .medium)
+        let text = NarrativeRenderer().render(results[0], package: pkg)
+        #expect(text.contains("`brew install ffmpeg` is in your shell history, which has no times"))
     }
 
-    // MARK: - Claude Code preference
+    // MARK: - Who ran it
 
-    @Test("when both shell and Claude Code match, claudeCodeContext is set and confidence is .high")
-    func claudeCodePreferredOverShell() {
-        // Shell at +200s (within 5 min, would be .high on its own).
-        // Claude Code at +2000s (>5 min from fs, but within 1h — would be .medium without Claude).
-        // Both should be populated; overall is .high because claudeCodeContext != nil.
-        let pkg = makePackage("ffmpeg", installedAt: t0)
-        let results = ProvenanceCollector(
-            shellCollector: shellCollector(commands: [("brew install ffmpeg", 200)]),
-            claudeCodeCollector: claudeCollector(command: "brew install ffmpeg", offset: 2000),
-            codexCollector: emptyCodex(),
+    private func collect(
+        shell: [(cmd: String, offset: TimeInterval)] = [],
+        claude: (String, TimeInterval)? = nil,
+        codex: (String, TimeInterval)? = nil
+    ) -> ProvenanceEvidence {
+        ProvenanceCollector(
+            shellCollector: shell.isEmpty ? emptyShell() : shellCollector(commands: shell),
+            claudeCodeCollector: claude.map { claudeCollector(command: $0.0, offset: $0.1) } ?? emptyClaude(),
+            codexCollector: codex.map { codexCollector(command: $0.0, offset: $0.1) } ?? emptyCodex(),
             opencodeCollector: emptyOpenCode()
-        ).collect(packages: [pkg])
-        #expect(results[0].installCommand != nil)
-        #expect(results[0].claudeCodeContext != nil)
-        #expect(results[0].overallConfidence == .high)
+        ).collect(packages: [makePackage("jq", installedAt: t0)])[0]
+    }
+
+    @Test("an agent that runs the command after the package is already there gets no credit")
+    func laterAgentCommandIsNotCredited() {
+        let both = collect(shell: [("brew install jq", -2)], claude: ("brew install jq node", 1_800))
+        #expect(!wasInstalledByAIAssistant(both))
+        #expect(both.installCommand?.command == "brew install jq")
+        #expect(!wasInstalledByAIAssistant(collect(claude: ("brew install jq", 60))))
+    }
+
+    @Test("the closest command before the install wins, whoever ran it")
+    func closestCommandWins() {
+        let codexRan = collect(claude: ("brew install jq", -3_000), codex: ("brew install jq", -5))
+        #expect(codexRan.agentAttribution?.agent == .codex)
+        #expect(codexRan.claudeCodeContext == nil)
+
+        let personRan = collect(shell: [("brew install jq", -2)], claude: ("brew install jq", -2_000))
+        #expect(!wasInstalledByAIAssistant(personRan))
+
+        let agentRan = collect(shell: [("brew install jq", -2_000)], claude: ("brew install jq", -20))
+        #expect(agentRan.agentAttribution?.agent == .claudeCode)
+        #expect(agentRan.installCommand == nil)
+        #expect(agentRan.overallConfidence == .high)
+        #expect(collect(claude: ("brew install jq", -2_000)).overallConfidence == .medium)
+    }
+
+    @Test("only the install itself is kept, not the rest of the command line")
+    func onlyInstallCommandIsKept() {
+        let fromShell = collect(shell: [("MY_PASS=abc123 curl -u me:abc123 https://x.test; brew install jq && echo abc123", -2)])
+        #expect(fromShell.installCommand?.command == "brew install jq")
+        let fromAgent = collect(claude: ("echo abc123 | sudo -S true && brew install jq node", -2))
+        #expect(fromAgent.claudeCodeContext?.bashInvocation == "brew install jq node")
+    }
+
+    @Test("a cask installed without --cask still matches")
+    func caskWithoutFlag() {
+        let evidence = ProvenanceCollector(
+            shellCollector: shellCollector(commands: [("brew install docker-desktop", -30)]),
+            claudeCodeCollector: emptyClaude(), codexCollector: emptyCodex(), opencodeCollector: emptyOpenCode()
+        ).collect(packages: [makePackage("docker-desktop", manager: .brewCask, installedAt: t0)])
+        #expect(evidence[0].installCommand != nil)
+    }
+
+    @Test("python3, versioned and environment commands match the right interpreter", arguments: [
+        ("python3 -m pip install rich", "/Users/me/.pyenv/versions/3.12.4/bin/python", true),
+        ("python3 -m pip install rich", "/opt/homebrew/bin/python3.13", true),
+        ("python3.12 -m pip install rich", "/Users/me/.pyenv/versions/3.12.4/bin/python", true),
+        ("python3.12 -m pip install rich", "/Users/me/.pyenv/versions/3.11.9/bin/python", false),
+        ("pip3.12 install rich", "/opt/homebrew/bin/python3.12", true),
+        ("pip3.12 install rich", "/opt/homebrew/bin/python3.13", false),
+        ("source .venv/bin/activate && pip install rich", "/opt/homebrew/bin/python3.13", false),
+        ("source .venv/bin/activate && pip install rich", "/Users/me/app/.venv/bin/python3", true),
+        (".venv/bin/pip install rich", "/opt/homebrew/bin/python3.13", false),
+        ("uv pip install rich", "/opt/homebrew/bin/python3.13", false),
+        ("uv pip install --system rich", "/opt/homebrew/bin/python3.13", true),
+        ("pip install --target ./vendor rich", "/opt/homebrew/bin/python3.13", false),
+    ])
+    func pythonScopes(command: String, interpreter: String, matches: Bool) {
+        let evidence = ProvenanceCollector(
+            shellCollector: emptyShell(),
+            claudeCodeCollector: claudeCollector(command: command, offset: -30),
+            codexCollector: emptyCodex(), opencodeCollector: emptyOpenCode()
+        ).collect(packages: [makePackage("rich", manager: .pip, qualifier: interpreter, installedAt: t0)])
+        #expect((evidence[0].claudeCodeContext != nil) == matches)
+    }
+
+    @Test("dependencies are not listed as installed around the same time")
+    func dependenciesAreNotListed() {
+        let library = Package(
+            id: "brew::dav1d", manager: .brew, qualifier: nil, name: "dav1d", version: "1", installPath: nil,
+            installedAt: t0, installedAtConfidence: .high, sizeBytes: nil, isExplicit: false,
+            isReadOnly: false, dependencies: [], lastSeen: t0
+        )
+        let evidence = ProvenanceCollector(
+            shellCollector: emptyShell(), claudeCodeCollector: emptyClaude(),
+            codexCollector: emptyCodex(), opencodeCollector: emptyOpenCode()
+        ).collect(packages: [makePackage("ffmpeg", installedAt: t0), library, makePackage("jq", installedAt: t0)])
+        #expect(evidence[0].coInstalledWithin1h == ["brew::jq"])
+        // The library itself still shows what it came with.
+        #expect(evidence[1].coInstalledWithin1h == ["brew::ffmpeg", "brew::jq"])
     }
 
     // MARK: - Codex + opencode context
@@ -451,13 +530,13 @@ struct ProvenanceCollectorTests {
         return OpenCodeLogCollector(databasePath: dbURL)
     }
 
-    @Test("Phase D: codex exec_command within ±1h sets .high confidence and populates codexContext")
+    @Test("Phase D: codex exec_command minutes before sets .high confidence and populates codexContext")
     func codexContextPopulatesEvidence() {
         let pkg = makePackage("ffmpeg", installedAt: t0)
         let results = ProvenanceCollector(
             shellCollector: emptyShell(),
             claudeCodeCollector: emptyClaude(),
-            codexCollector: codexCollector(command: "brew install ffmpeg", offset: 600),
+            codexCollector: codexCollector(command: "brew install ffmpeg", offset: -120),
             opencodeCollector: emptyOpenCode()
         ).collect(packages: [pkg])
         #expect(results[0].codexContext != nil)
@@ -465,10 +544,10 @@ struct ProvenanceCollectorTests {
         #expect(wasInstalledByAIAssistant(results[0]))
     }
 
-    @Test("Phase D: opencode bash part within ±1h sets .high confidence and populates opencodeContext")
+    @Test("Phase D: opencode bash part minutes before sets .high confidence and populates opencodeContext")
     func opencodeContextPopulatesEvidence() throws {
         let pkg = makePackage("ffmpeg", installedAt: t0)
-        let collector = try opencodeCollector(command: "brew install ffmpeg", offset: 600)
+        let collector = try opencodeCollector(command: "brew install ffmpeg", offset: -120)
         let results = ProvenanceCollector(
             shellCollector: emptyShell(),
             claudeCodeCollector: emptyClaude(),
@@ -492,7 +571,7 @@ struct ProvenanceCollectorTests {
         let results = ProvenanceCollector(
             shellCollector: emptyShell(),
             claudeCodeCollector: emptyClaude(),
-            codexCollector: codexCollector(command: "python3.11 -m pip install rich", offset: 60),
+            codexCollector: codexCollector(command: "python3.11 -m pip install rich", offset: -60),
             opencodeCollector: emptyOpenCode()
         ).collect(packages: packages)
 

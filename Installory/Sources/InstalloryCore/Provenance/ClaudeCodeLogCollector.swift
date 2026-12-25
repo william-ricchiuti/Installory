@@ -49,6 +49,7 @@ public struct ClaudeCodeLogCollector: Sendable {
             .appendingPathComponent("projects")
 
         guard let projectDirs = try? directoryAccess.contentsOfDirectory(at: projectsURL) else {
+            if directoryAccess.fileExists(at: projectsURL) { report.filesNotFullyRead += 1 }
             return ([], report)
         }
 
@@ -106,6 +107,7 @@ public struct ClaudeCodeLogCollector: Sendable {
                 : nil
             if let cached = cacheSession.records(for: session.url, stamp: stamp) {
                 report.cacheHits += 1
+                noteCoverage(of: session.url, isWhole: SessionBytes.readsWhole(size: stamp?.size, maximumBytes: maximumClaudeSessionBytes), in: &report)
                 results.append(contentsOf: cached.prefix(remaining).map(InstalledByClaudeCode.init(cached:)))
                 continue
             }
@@ -137,18 +139,22 @@ public struct ClaudeCodeLogCollector: Sendable {
                     return summaries[sessionId]
                 },
                 budget: &budget
-            ) else { continue }
+            ) else {
+                if !Task.isCancelled { report.filesNotFullyRead += 1 }
+                continue
+            }
             report.filesParsed += 1
+            noteCoverage(of: session.url, isWhole: parsed.isWhole, in: &report)
             guard !Task.isCancelled else {
                 report.stopReason = .cancelled
                 break
             }
             if cacheSession.isEnabled {
-                let cachedForm = parsed.map(cachedRecord(from:))
+                let cachedForm = parsed.records.map(cachedRecord(from:))
                 cacheSession.store(cachedForm, for: session.url, stamp: stamp)
                 results.append(contentsOf: cachedForm.prefix(remaining).map(InstalledByClaudeCode.init(cached:)))
             } else {
-                results.append(contentsOf: parsed.prefix(remaining))
+                results.append(contentsOf: parsed.records.prefix(remaining))
             }
         }
         report.bytesRead = budget.bytesRead
@@ -163,6 +169,24 @@ public struct ClaudeCodeLogCollector: Sendable {
         return (results, report)
     }
 
+    private func noteCoverage(of url: URL, isWhole: Bool, in report: inout ProvenanceCollectionReport) {
+        if isWhole {
+            let name = url.deletingPathExtension().lastPathComponent
+            report.coveredSessionIds.insert(Self.parentSessionId(ofSubagentLog: url).map { "\($0)/\(name)" } ?? name)
+        } else {
+            report.filesNotFullyRead += 1
+        }
+    }
+
+    /// `<session-id>/subagents/agent-1.jsonl` → `<session-id>`; nil for a
+    /// session's own log. A subagent's log can be deleted while its session's
+    /// stays, so its records carry an id of their own.
+    private static func parentSessionId(ofSubagentLog url: URL) -> String? {
+        let folder = url.deletingLastPathComponent()
+        guard folder.lastPathComponent == "subagents" else { return nil }
+        return folder.deletingLastPathComponent().lastPathComponent
+    }
+
     /// Redacts the context for persistence and keeps the scope hints derived
     /// from the original command.
     private func cachedRecord(
@@ -172,13 +196,7 @@ public struct ClaudeCodeLogCollector: Sendable {
             packageName: record.packageName,
             manager: record.manager,
             context: redactor.redact(record.context),
-            qualifierHints: Array(ProvenanceCollector.cacheableQualifierHints(
-                command: record.context.bashInvocation,
-                manager: record.manager,
-                packageName: record.packageName,
-                detector: detector,
-                redactor: redactor
-            ))
+            qualifierHints: ProvenanceCollector.cacheableQualifierHints(record.qualifierHints, redactor: redactor)
         )
     }
 
@@ -220,13 +238,12 @@ public struct ClaudeCodeLogCollector: Sendable {
         initialProjectPath: String,
         sessionSummary: () -> String?,
         budget: inout ProvenanceScanBudget
-    ) -> [InstalledByClaudeCode]? {
+    ) -> (records: [InstalledByClaudeCode], isWhole: Bool)? {
         guard !Task.isCancelled,
-              let data = try? directoryAccess.data(
-                  contentsOf: url,
-                  maximumBytes: maximumClaudeSessionBytes,
-                  from: .suffix
-              ) else { return nil }
+              let bytes = SessionBytes.read(url, maximumBytes: maximumClaudeSessionBytes, using: directoryAccess) else {
+            return nil
+        }
+        let data = bytes.data
         budget.bytesRead += data.count
 
         let formatter = makeTimestampFormatter()
@@ -237,8 +254,14 @@ public struct ClaudeCodeLogCollector: Sendable {
         var projectPath = initialProjectPath
         var lastRawCwd: [UInt8] = []
         var pending: [PendingInstall] = []
+        var failedCalls: Set<String> = []
+        let subagentSessionId = Self.parentSessionId(ofSubagentLog: url).map { "\($0)/\(sessionIdFromFile)" }
 
         UTF8LineReader.forEachLineBuffer(in: data) { buffer in
+            // A call you refused, or whose command failed, installed nothing.
+            if !pending.isEmpty, Self.mayReportFailure(buffer) {
+                failedCalls.formUnion(Self.failedCallIds(in: buffer))
+            }
             guard pending.count < maximumClaudeInstallRecords else { return false }
             guard ProvenanceLinePrefilter.claudeToolCall.mayContainInstall(buffer) else {
                 if let cwd = Self.cheapCwd(in: buffer, lastRaw: &lastRawCwd), cwd.hasPrefix("/") {
@@ -264,7 +287,7 @@ public struct ClaudeCodeLogCollector: Sendable {
                   message["role"] as? String == "assistant",
                   let contentArray = message["content"] as? [[String: Any]] else { return true }
 
-            let sessionId = obj["sessionId"] as? String ?? sessionIdFromFile
+            let sessionId = subagentSessionId ?? obj["sessionId"] as? String ?? sessionIdFromFile
             let tsStr = obj["timestamp"] as? String ?? ""
             let timestamp = formatter.date(from: tsStr)
 
@@ -275,16 +298,15 @@ public struct ClaudeCodeLogCollector: Sendable {
                       let input = block["input"] as? [String: Any],
                       let command = input["command"] as? String else { continue }
 
-                let detections = detector.detect(command)
-                guard !detections.isEmpty else { continue }
-
-                for (pkgName, manager) in detections {
+                for detection in detector.detectInstallations(command) {
                     pending.append(PendingInstall(
-                        packageName: pkgName,
-                        manager: manager,
+                        packageName: detection.name,
+                        manager: detection.manager,
+                        callId: block["id"] as? String,
                         sessionId: sessionId,
                         projectPath: projectPath,
-                        command: command,
+                        command: detection.command,
+                        qualifierHint: detection.qualifierHint,
                         timestamp: timestamp
                     ))
                     if pending.count == maximumClaudeInstallRecords { break }
@@ -293,7 +315,8 @@ public struct ClaudeCodeLogCollector: Sendable {
             return pending.count < maximumClaudeInstallRecords
         }
 
-        guard !pending.isEmpty else { return [] }
+        pending.removeAll { install in install.callId.map(failedCalls.contains) ?? false }
+        guard !pending.isEmpty else { return ([], bytes.isWhole) }
 
         // Only sessions with installs pay for the first-user-message pass and
         // the summary index read. The chronologically first user message is
@@ -302,7 +325,7 @@ public struct ClaudeCodeLogCollector: Sendable {
         let firstUserMessage = findFirstUserMessage(in: data, formatter: formatter)
         let summary = sessionSummary()
 
-        return pending.map { install in
+        let records = pending.map { install in
             InstalledByClaudeCode(
                 packageName: install.packageName,
                 manager: install.manager,
@@ -313,10 +336,32 @@ public struct ClaudeCodeLogCollector: Sendable {
                     firstUserMessage: firstUserMessage,
                     bashInvocation: install.command,
                     timestamp: install.timestamp
-                )
+                ),
+                qualifierHints: [install.qualifierHint]
             )
         }
+        return (records, bytes.isWhole)
     }
+
+    private static func mayReportFailure(_ buffer: UnsafeRawBufferPointer) -> Bool {
+        ProvenanceLinePrefilter.contains(buffer, errorKeyCompact)
+            || ProvenanceLinePrefilter.contains(buffer, errorKeySpaced)
+    }
+
+    /// Ids of the tool calls a `tool_result` event marks as refused or failed.
+    private static func failedCallIds(in buffer: UnsafeRawBufferPointer) -> [String] {
+        guard let line = UTF8LineReader.decode(buffer),
+              let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let message = object["message"] as? [String: Any],
+              let blocks = message["content"] as? [[String: Any]] else { return [] }
+        return blocks.compactMap { block in
+            guard block["type"] as? String == "tool_result", block["is_error"] as? Bool == true else { return nil }
+            return block["tool_use_id"] as? String
+        }
+    }
+
+    private static let errorKeyCompact = Array(#""is_error":true"#.utf8)
+    private static let errorKeySpaced = Array(#""is_error": true"#.utf8)
 
     /// Reads the first `"cwd":"…"` value from a line without decoding the
     /// whole event. Claude Code writes the top-level `cwd` before `message`,
@@ -425,8 +470,7 @@ public struct InstalledByClaudeCode: Sendable, Equatable {
     public let packageName: String
     public let manager: PackageManager
     public let context: ProvenanceEvidence.ClaudeCodeContext
-    /// Scope hints from the original command; set only for cached (redacted)
-    /// records, whose command text can no longer be re-classified exactly.
+    /// Scope hints from the original command line, which isn't kept.
     var qualifierHints: Set<InstallQualifierHint?>? = nil
 
     init(
@@ -456,9 +500,11 @@ public struct InstalledByClaudeCode: Sendable, Equatable {
 private struct PendingInstall {
     let packageName: String
     let manager: PackageManager
+    let callId: String?
     let sessionId: String
     let projectPath: String
     let command: String
+    let qualifierHint: InstallQualifierHint?
     let timestamp: Date?
 }
 

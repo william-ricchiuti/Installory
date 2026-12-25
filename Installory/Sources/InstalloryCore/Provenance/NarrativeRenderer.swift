@@ -32,7 +32,7 @@ public struct NarrativeRenderer: Sendable {
     ///     identity is already in `evidence`.
     ///   - nameByPackageId: Maps package id → display name for co-installed
     ///     list resolution. Defaults to empty; pass a populated dict for
-    ///     human-readable names in the "You also installed…" clause.
+    ///     human-readable names in the "Installed around the same time" clause.
     public func render(
         _ evidence: ProvenanceEvidence,
         package: Package,
@@ -79,7 +79,8 @@ public struct NarrativeRenderer: Sendable {
         } else {
             summary = ""
         }
-        return "Installed \(dateStr) by \(attribution.agentName) while working in \(attribution.projectPath).\(summary)\(coInstalledClause(coInstalled, totalCount: totalCount))"
+        let place = attribution.projectPath.isEmpty ? "" : " while working in \(attribution.projectPath)"
+        return "Installed \(dateStr) by \(attribution.agentName)\(place).\(summary)\(coInstalledClause(coInstalled, totalCount: totalCount))"
     }
 
     private func renderShell(
@@ -88,10 +89,14 @@ public struct NarrativeRenderer: Sendable {
         coInstalled: [String],
         totalCount: Int
     ) -> String {
-        // Prefer the command's own timestamp; fall back to the filesystem date.
-        let date = command.timestamp ?? fsDate
-        let dateStr = date.map { formatDate($0) } ?? "an unknown date"
-        return "Installed \(dateStr) via `\(command.command)` in your terminal.\(coInstalledClause(coInstalled, totalCount: totalCount))"
+        let also = coInstalledClause(coInstalled, totalCount: totalCount)
+        guard let time = command.timestamp else {
+            // Plain zsh and bash history keeps commands without times.
+            let installed = fsDate.map { "Installed \(formatDate($0)) (based on file timestamp). " } ?? ""
+            return "\(installed)`\(command.command)` is in your shell history, which has no times, so we can't say when it ran.\(also)"
+        }
+        let dateStr = formatDate(time)
+        return "Installed \(dateStr) via `\(command.command)` in your terminal.\(also)"
     }
 
     private func renderFsOnly(date: Date, coInstalled: [String], totalCount: Int) -> String {
@@ -122,7 +127,7 @@ public struct NarrativeRenderer: Sendable {
         guard !names.isEmpty else { return "" }
         let omittedCount = max(0, totalCount - names.count)
         let omittedClause = omittedCount > 0 ? " and \(omittedCount) more" : ""
-        return " You also installed \(joinedList(names))\(omittedClause) around the same time."
+        return " Installed around the same time: \(joinedList(names))\(omittedClause)."
     }
 
     private func joinedList(_ names: [String]) -> String {

@@ -164,7 +164,7 @@ struct NarrativeRendererTests {
         let context = makeContext(date: oldDate)
         let evidence = makeEvidence(context: context, coInstalled: [])
         let result = renderer.render(evidence, package: makePackage())
-        #expect(!result.contains("You also installed"))
+        #expect(!result.contains("around the same time"))
     }
 
     @Test("one co-installed item uses bare name without conjunction")
@@ -178,7 +178,7 @@ struct NarrativeRendererTests {
             package: makePackage(),
             nameByPackageId: ["brew::libpng": "libpng"]
         )
-        #expect(result.contains("You also installed libpng around the same time."))
+        #expect(result.contains("Installed around the same time: libpng."))
     }
 
     @Test("two co-installed items use 'and' conjunction without Oxford comma")
@@ -192,7 +192,7 @@ struct NarrativeRendererTests {
             package: makePackage(),
             nameByPackageId: ["brew::ffplay": "ffplay", "brew::libpng": "libpng"]
         )
-        #expect(result.contains("You also installed ffplay and libpng around the same time."))
+        #expect(result.contains("Installed around the same time: ffplay and libpng."))
     }
 
     @Test("three or more co-installed items use Oxford-comma list")
@@ -210,7 +210,7 @@ struct NarrativeRendererTests {
                 "brew::pydub": "pydub",
             ]
         )
-        #expect(result.contains("You also installed ffplay, libpng, and pydub around the same time."))
+        #expect(result.contains("Installed around the same time: ffplay, libpng, and pydub."))
     }
 
     @Test("bounded co-installed sample reports the omitted package count")
@@ -225,7 +225,7 @@ struct NarrativeRendererTests {
             package: makePackage(),
             nameByPackageId: ["brew::ffplay": "ffplay", "brew::libpng": "libpng"]
         )
-        #expect(result.contains("You also installed ffplay and libpng and 10 more around the same time."))
+        #expect(result.contains("Installed around the same time: ffplay and libpng and 10 more."))
     }
 
     // MARK: - Date formatting

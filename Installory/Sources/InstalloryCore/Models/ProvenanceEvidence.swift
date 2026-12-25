@@ -96,7 +96,7 @@ extension ProvenanceEvidence {
         /// nil when the shell does not record timestamps (bash without HISTTIMEFORMAT,
         /// fish entries without `when`, or malformed zsh extended-format lines).
         public let timestamp: Date?
-        /// The raw shell command, e.g. `"pip install openai-whisper"`.
+        /// The install command on its own, without the rest of the line, e.g. `"pip install openai-whisper"`.
         public let command: String
         public let shell: Shell
         /// Working directory at the time, if recoverable from history format.
@@ -118,7 +118,7 @@ extension ProvenanceEvidence {
         public let sessionSummary: String?
         /// First user message in the session, truncated.
         public let firstUserMessage: String?
-        /// The exact `Bash` tool_use invocation that installed the package.
+        /// The install command itself, cut out of the `Bash` tool_use it ran in.
         public let bashInvocation: String
         /// When the Bash invocation ran. `nil` when the JSONL timestamp field is
         /// absent or malformed — emitting nil is preferred over the epoch fallback.
@@ -151,7 +151,7 @@ extension ProvenanceEvidence {
         public let projectPath: String
         public let sessionSummary: String?
         public let firstUserMessage: String?
-        /// The exact `exec_command` invocation that installed the package.
+        /// The install command itself, cut out of the `exec_command` it ran in.
         public let bashInvocation: String
         public let timestamp: Date?
 
@@ -182,7 +182,7 @@ extension ProvenanceEvidence {
         public let projectPath: String
         public let sessionSummary: String?
         public let firstUserMessage: String?
-        /// The exact `bash` tool input that installed the package.
+        /// The install command itself, cut out of the `bash` tool input it ran in.
         public let bashInvocation: String
         public let timestamp: Date?
 
