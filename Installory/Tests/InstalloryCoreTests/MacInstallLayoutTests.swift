@@ -424,4 +424,50 @@ struct MacInstallLayoutTests {
         #expect(await uv(denied).isAvailable() == false)
         #expect(await uv(provider { $0.addDirectory(at: home) }).isAvailable() == false)
     }
+
+    // MARK: - Homebrew
+
+    @Test("a cask from before Homebrew wrote cask receipts is listed", arguments: ["json", "rb"])
+    func caskWithoutReceipt(format: String) async throws {
+        let cask = "/opt/homebrew/Caskroom/google-chrome"
+        let access = provider { b in
+            b.addDirectory(at: url("\(cask)/120.0"))
+            b.addFile(
+                at: url("\(cask)/.metadata/120.0/20240101120000.000/Casks/google-chrome.\(format)"),
+                data: Data(#"{"token":"google-chrome","artifacts":[{"app":["Google Chrome.app"]}],"depends_on":{"formula":["libcask"],"macos":{">=":["11"]}}}"#.utf8)
+            )
+            b.addDirectory(at: url("/opt/homebrew/Caskroom/leftover/1.0"))
+        }
+        let chrome = try #require(try await brew(access).first)
+        #expect(try await brew(access).count == 1)
+        #expect(chrome.id == "brewCask::google-chrome")
+        #expect(chrome.version == "120.0")
+        #expect(chrome.installedAt == nil)
+        #expect(chrome.isExplicit)
+        #expect(chrome.dependencies == (format == "json" ? ["libcask"] : []))
+    }
+
+    @Test("a renamed Homebrew package isn't listed under its old name too")
+    func renamedFormula() async throws {
+        let access = provider { b in
+            b.addFile(at: url("/opt/homebrew/Cellar/eza/1.0/INSTALL_RECEIPT.json"), data: Data("{}".utf8))
+            b.addSymlink(at: url("/opt/homebrew/Cellar/exa"), target: url("/opt/homebrew/Cellar/eza"))
+        }
+        #expect(try await brew(access).map(\.name) == ["eza"])
+    }
+
+    @Test("what an older version or the Intel copy needs still counts as needed")
+    func dependenciesOfOtherCopies() async throws {
+        func receipt(_ dependency: String) -> Data {
+            Data(#"{"runtime_dependencies":[{"full_name":"\#(dependency)"}]}"#.utf8)
+        }
+        let access = provider { b in
+            b.addFile(at: url("/opt/homebrew/Cellar/tool/2.0/INSTALL_RECEIPT.json"), data: receipt("libnew"))
+            b.addFile(at: url("/opt/homebrew/Cellar/tool/1.0/INSTALL_RECEIPT.json"), data: receipt("libold"))
+            b.addFile(at: url("/usr/local/Cellar/tool/2.0/INSTALL_RECEIPT.json"), data: receipt("libintel"))
+        }
+        let tool = try #require(try await brew(access, prefixes: ["/opt/homebrew", "/usr/local"]).first)
+        #expect(tool.version == "2.0")
+        #expect(tool.dependencies == ["libnew", "libold", "libintel"])
+    }
 }
