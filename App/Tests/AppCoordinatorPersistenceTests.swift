@@ -585,6 +585,8 @@ struct AppCoordinatorPersistenceTests {
 
     @Test("APP25-007: failed automatic first snapshot remains retryable")
     func failedFirstScanSnapshotDoesNotSetPreference() async throws {
+        await FirstSnapshotFlagLock.acquire()
+        defer { FirstSnapshotFlagLock.release() }
         let defaults = UserDefaults.standard
         let preferenceKey = "app.installory.firstScanSnapshotTaken"
         let previousValue = defaults.object(forKey: preferenceKey)

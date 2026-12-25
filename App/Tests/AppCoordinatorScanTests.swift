@@ -40,6 +40,20 @@ private final class PassCounter {
     var count = 0
 }
 
+/// Suites run at the same time but share one UserDefaults. A test that changes
+/// the "first snapshot taken" flag holds this, so another can't change it halfway.
+@MainActor
+enum FirstSnapshotFlagLock {
+    private static var isHeld = false
+
+    static func acquire() async {
+        while isHeld { await Task.yield() }
+        isHeld = true
+    }
+
+    static func release() { isHeld = false }
+}
+
 private struct FakeScanner: PackageScanner {
     let manager: PackageManager
     let managedPackageManagers: Set<PackageManager>
@@ -236,6 +250,8 @@ struct AppCoordinatorScanTests {
 
     @Test("The first snapshot waits until the guide is finished and all folders are in")
     func firstSnapshotWaitsForTheGuide() async throws {
+        await FirstSnapshotFlagLock.acquire()
+        defer { FirstSnapshotFlagLock.release() }
         let defaults = UserDefaults.standard
         let keys = ["app.installory.firstScanSnapshotTaken", "app.installory.onboarding.completed"]
         let previous = keys.map { defaults.object(forKey: $0) }
