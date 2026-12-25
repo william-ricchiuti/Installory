@@ -66,8 +66,8 @@ struct ScriptSheetView<Warning: View>: View {
         .frame(minHeight: 200)
     }
 
-    /// Short, beginner-friendly steps. Saving and running with `bash` avoids
-    /// zsh history expansion ("event not found") that pasting can trigger.
+    /// Short, beginner-friendly steps. Pasting doesn't work in a stock zsh: it
+    /// expands `!` and, when interactive, doesn't treat `#` as a comment.
     private var howToRunDisclosure: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 6) {
@@ -79,7 +79,7 @@ struct ScriptSheetView<Warning: View>: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-                Text("Pasting a long script straight into Terminal can fail with \u{201C}event not found\u{201D}, so saving it and running it with bash is more reliable.")
+                Text("Don\u{2019}t paste the script straight into Terminal. The Mac\u{2019}s usual shell reads it differently and stops with errors such as \u{201C}event not found\u{201D}. Save it and run it with bash instead.")
                     .foregroundStyle(.secondary)
             }
             .font(.callout)
@@ -95,7 +95,7 @@ struct ScriptSheetView<Warning: View>: View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle")
                 .foregroundStyle(.secondary)
-            Text("Review this script here first. When you are ready, copy or save it and run it yourself in Terminal. **Installory never runs commands for you.**")
+            Text("Review this script here first. When you are ready, save it and run it yourself in Terminal. **Installory never runs commands for you.**")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -120,7 +120,7 @@ struct ScriptSheetView<Warning: View>: View {
             // Not plain ⌘C: the script text is selectable, and binding ⌘C here would
             // silently copy the whole script when the user meant to copy their selection.
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .help("Copy the whole script (\u{21E7}\u{2318}C)")
+            .help("Copy the whole script, for example to read it in a text editor (\u{21E7}\u{2318}C)")
 
             Button {
                 Task { await saveScript() }

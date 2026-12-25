@@ -462,7 +462,7 @@ struct PackageDetailView: View {
     private var removalScriptCaption: String {
         switch coordinator.snapshotBeforeRemoval {
         case .always:
-            return "Saves a snapshot so you can undo, then builds a script you review and run yourself."
+            return "Saves a snapshot of what was installed, then builds a script you review and run yourself."
         case .never:
             return "Builds a script you review and run yourself. No snapshot is saved."
         case .ask:

@@ -39,6 +39,29 @@ struct CleanupScriptSheetView: View {
         }
     }
 
+    /// How many of the removed packages the restore script can only describe.
+    /// Counted from the script itself, so this can't promise more than it does.
+    /// The script prints "Not restored" for each one, or only has a comment.
+    private var manualRestoreCount: Int {
+        let lines = result.restoreScript.scriptText
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        let announced = lines.filter { $0.hasPrefix("echo \"Not restored:") }.count
+        let commented = lines.filter { $0.hasPrefix("# Manual review required") }.count
+        return max(announced, commented)
+    }
+
+    private var restoreExplanation: String {
+        switch manualRestoreCount {
+        case 0:
+            return "This script reinstalls the packages the cleanup script removes. Some may come back in a newer version."
+        case 1:
+            return "This script reinstalls what it can. 1 item can\u{2019}t be reinstalled this way and is only a note in the script. Anything the cleanup moved to the Trash can be put back from there."
+        default:
+            return "This script reinstalls what it can. \(manualRestoreCount) items can\u{2019}t be reinstalled this way and are only notes in the script. Anything the cleanup moved to the Trash can be put back from there."
+        }
+    }
+
     /// Offers a way back: the restore script for exactly the packages being
     /// removed. The durable restore point is the `.preCleanup` snapshot (reported
     /// above); this script is the immediate "put it back" companion.
@@ -46,7 +69,7 @@ struct CleanupScriptSheetView: View {
     private var undoSection: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 10) {
-                Text("This reinstalls the packages this cleanup script removes. It's the quick way to undo if you change your mind.")
+                Text(restoreExplanation)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -77,7 +100,7 @@ struct CleanupScriptSheetView: View {
             }
             .padding(.top, 4)
         } label: {
-            Label("Undo this removal (restore script)", systemImage: "arrow.uturn.backward.circle")
+            Label("Put these back later (restore script)", systemImage: "arrow.uturn.backward.circle")
                 .font(.callout)
         }
     }
@@ -104,8 +127,9 @@ struct CleanupScriptSheetView: View {
         if result.snapshotTaken {
             // Green on the icon only: green text on white is about 2:1 contrast.
             Label {
-                Text("Snapshot saved, so you can undo this removal later")
+                Text("Snapshot saved. It records what was installed, so you can look it up or reinstall later.")
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
@@ -119,7 +143,7 @@ struct CleanupScriptSheetView: View {
                     Text("Snapshot could not be saved")
                         .fontWeight(.semibold)
                         .foregroundStyle(.primary)
-                    Text("A snapshot was requested but couldn\u{2019}t be written. Without it, Installory won\u{2019}t be able to undo this removal — proceed with caution.")
+                    Text("A snapshot was requested but couldn\u{2019}t be written. The restore script below is then the only record of what this removes. Save it before you run the cleanup.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -131,7 +155,7 @@ struct CleanupScriptSheetView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
         } else {
             Label(
-                "No snapshot taken — you won\u{2019}t be able to undo this from Installory.",
+                "No snapshot was saved. Save the restore script below if you may want these back.",
                 systemImage: "info.circle"
             )
             .foregroundStyle(.secondary)

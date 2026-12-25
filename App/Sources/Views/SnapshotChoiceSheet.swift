@@ -25,7 +25,7 @@ struct SnapshotChoiceSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Snapshot \(packageNames) before generating the removal script?")
                     .font(.headline)
-                Text("A snapshot is what lets Installory generate a reinstall script later. Skip it and this removal can\u{2019}t be undone from Installory.")
+                Text("A snapshot records what was installed, so Installory can make a reinstall script later. A few things, such as agent skills, still have to be put back by hand.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
