@@ -54,8 +54,9 @@ for your AI assistant.
   Cargo, RubyGems and Mac App Store apps, plus agent skills, AI command-line
   tools, and VS Code and Cursor extensions.
 - **Short descriptions** for about 33,000 Homebrew, Python and npm packages,
-  bundled with the app. Most are the package authors' own words. Other packages
-  get a general line such as "A Ruby gem."
+  bundled with the app. Most are the package authors' own words. For other
+  packages it uses the package's own description when it has one, or a general
+  line such as "A Ruby gem."
 - **Install History**, off by default, looks in your shell history and in Claude
   Code, Codex and opencode sessions for the command that installed each tool.
   It can't find one for every tool.
