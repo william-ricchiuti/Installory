@@ -21,7 +21,9 @@ public struct DenylistEntry: Sendable {
         if namePattern.hasSuffix("*") {
             return package.name.hasPrefix(String(namePattern.dropLast()))
         }
+        // Python tools spell their own names in several ways (`pre_commit`).
         return package.name == namePattern
+            || PackageIdentity.normalizedName(package.name, manager: manager) == namePattern
     }
 }
 
@@ -73,18 +75,56 @@ public struct Denylist: Sendable {
         func add(_ manager: PackageManager, _ names: [String], _ reason: String) {
             entries += names.map { DenylistEntry(manager: manager, namePattern: $0, reason: reason) }
         }
+        let versions = "It installs or switches versions of other tools, and Installory may not see everything it manages"
         add(.brew, [
             "fnm", "nvm", "nodenv", "volta", "n", "asdf", "mise", "pyenv", "pyenv-virtualenv", "uv", "pipx",
             "rbenv", "chruby", "ruby-install", "jenv", "goenv", "tfenv", "rustup", "rustup-init",
-        ], "It installs or switches versions of other tools, and Installory may not see everything it manages")
+        ], versions)
+        add(.npm, ["n"], versions)
+        add(.cargo, ["fnm", "mise", "uv"], versions)
+        for manager in [PackageManager.pip, .pipx, .uv] {
+            add(manager, ["uv", "pipx", "virtualenv", "virtualenvwrapper"], versions)
+        }
         add(.brew, [
             "ruby", "ruby@*", "rust", "go", "go@*", "openjdk", "openjdk@*", "bun", "deno", "perl", "php", "php@*",
         ], "Your projects and scripts may run on it, and Installory can\u{2019}t see those")
         add(.brew, ["pnpm", "yarn", "coreutils"], "Your projects and scripts may call it, and Installory can\u{2019}t see those")
-        add(.npm, ["pnpm", "yarn"], "Your projects may install their packages with it")
-        add(.brew, ["gh", "git-lfs", "git-delta", "git-credential-manager", "pinentry", "pinentry-mac"],
+        let installs = "Your projects may install their packages with it"
+        add(.npm, ["pnpm", "yarn"], installs)
+        add(.brew, ["poetry", "pipenv", "pdm", "cocoapods", "composer", "maven", "gradle"], installs)
+        for manager in [PackageManager.pip, .pipx, .uv] {
+            add(manager, ["poetry", "pipenv", "pdm"], installs)
+        }
+        add(.gem, ["cocoapods"], installs)
+        // They keep running after the install, and other programs connect to them.
+        add(.brew, [
+            "postgresql", "postgresql@*", "mysql", "mysql@*", "mariadb", "mariadb@*", "mongodb-community",
+            "mongodb-community@*", "redis", "redis@*", "valkey", "memcached", "rabbitmq", "nginx", "httpd", "caddy",
+            "dnsmasq", "ollama", "tailscale", "cloudflared", "syncthing",
+        ], "It can run in the background, where your projects or other apps may use it")
+        add(.npm, ["pm2"], "It can run in the background, where your projects or other apps may use it")
+        // Lines in a shell's start-up file: each new window would show an error.
+        let terminal = "Your Terminal may load it each time you open a window"
+        add(.brew, [
+            "starship", "zoxide", "fzf", "direnv", "atuin", "oh-my-posh", "powerlevel10k", "zsh-autosuggestions",
+            "zsh-syntax-highlighting", "zsh-fast-syntax-highlighting", "zsh-history-substring-search", "antidote",
+            "antigen", "sheldon", "mcfly", "thefuck",
+        ], terminal)
+        add(.cargo, ["starship", "zoxide", "atuin", "sheldon"], terminal)
+        // Pythons and Rubies built by pyenv or rbenv keep using these libraries.
+        add(.brew, [
+            "readline", "xz", "zlib", "bzip2", "libffi", "libyaml", "gmp", "ncurses", "tcl-tk", "tcl-tk@*",
+        ], "Python or Ruby versions built on this Mac may use it")
+        add(.cargo, ["sccache"], "Rust may be set up to build with it")
+        add(.brew, ["sccache", "ccache"], "Your builds may be set up to use it")
+        add(.brew, ["gh", "git-lfs", "git-delta", "git-credential-manager", "pinentry", "pinentry-mac",
+                    "pre-commit", "lefthook", "git-crypt", "git-secrets", "glab"],
             "Git may be set up to use it")
-        add(.brew, ["docker", "docker-compose", "docker-buildx", "colima", "lima", "podman"],
+        add(.cargo, ["git-delta"], "Git may be set up to use it")
+        for manager in [PackageManager.pip, .pipx, .uv] {
+            add(manager, ["pre-commit"], "Git may be set up to use it")
+        }
+        add(.brew, ["docker", "docker-compose", "docker-buildx", "docker-credential-helper", "colima", "lima", "podman"],
             "Your containers may need it")
         // Gems that are installed together with Ruby itself. The scanner can't
         // tell them from gems the user added.

@@ -10,9 +10,20 @@ struct RemovalVerdictHiddenUseTests {
         "fnm", "nvm", "nodenv", "volta", "asdf", "mise", "pyenv", "rbenv", "uv", "pipx", "rustup",
         "ruby", "ruby@3.3", "rust", "go", "openjdk", "openjdk@21", "bun", "deno", "pnpm", "yarn", "coreutils",
         "gh", "git-lfs", "git-delta", "pinentry-mac", "docker", "colima",
+        "postgresql@17", "mysql", "redis", "nginx", "starship", "zoxide", "fzf", "zsh-autosuggestions",
+        "readline", "xz", "tcl-tk", "poetry", "cocoapods", "pre-commit",
     ])
     func plumbingIsCaution(name: String) {
         let package = testRow(.brew, name)
+        expectNotSafe(package, in: [package])
+    }
+
+    @Test("the same tools installed another way are caution too", arguments: [
+        (PackageManager.npm, "n"), (.cargo, "fnm"), (.cargo, "starship"), (.cargo, "sccache"), (.pip, "uv"),
+        (.pipx, "pre_commit"), (.uv, "Poetry"), (.pip, "virtualenv"), (.gem, "cocoapods"), (.npm, "pm2"),
+    ])
+    func sameToolFromAnotherManager(manager: PackageManager, name: String) {
+        let package = testRow(manager, name, manager == .pip ? "/opt/homebrew/bin/python3.12" : nil)
         expectNotSafe(package, in: [package])
     }
 
