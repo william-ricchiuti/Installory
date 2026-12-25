@@ -111,6 +111,13 @@ struct MCPServerCollector {
                 at: standardized.appendingPathComponent(".vscode/mcp.json"),
                 key: "servers", client: .vscode, scope: scope, reader: &reader, settingsSecrets: &settingsSecrets
             )
+            // In the home folder this is the user file read above.
+            if standardized != homeDirectory.standardizedFileURL {
+                entries += jsonServers(
+                    at: standardized.appendingPathComponent(".gemini/settings.json"),
+                    key: "mcpServers", client: .gemini, scope: scope, reader: &reader, settingsSecrets: &settingsSecrets
+                )
+            }
             let codexURL = standardized.appendingPathComponent(".codex/config.toml")
             if standardized != homeDirectory.standardizedFileURL,
                let root = reader.readTOML(codexURL, maximumBytes: limits.maximumConfigBytes) {

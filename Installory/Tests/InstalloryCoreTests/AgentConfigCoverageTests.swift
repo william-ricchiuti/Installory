@@ -31,6 +31,7 @@ struct AgentConfigCoverageTests {
         (".codex/config.toml", "[model_providers.x]\nexperimental_bearer_token = \"sk-proj-FAKEFAKEFAKEFAKE12\"\n", "model_providers.x.experimental_bearer_token"),
         (".codex/config.toml", "[shell_environment_policy.set]\nMY_API_KEY = \"FAKEFAKEFAKE12\"\n", "shell_environment_policy.set.MY_API_KEY"),
         (".gemini/settings.json", #"{"mcpServers":{"x":{"command":"npx","env":{"T_TOKEN":"ghp_FAKEFAKEFAKEFAKE1234"}}}}"#, "T_TOKEN"),
+        ("code/app/.gemini/settings.json", #"{"mcpServers":{"x":{"command":"npx","env":{"T_TOKEN":"ghp_FAKEFAKEFAKEFAKE1234"}}}}"#, "T_TOKEN"),
         (".codeium/windsurf/mcp_config.json", #"{"mcpServers":{"x":{"command":"npx","env":{"T_TOKEN":"ghp_FAKEFAKEFAKEFAKE1234"}}}}"#, "T_TOKEN"),
         ("code/app/.codex/config.toml", "[mcp_servers.x]\ncommand = \"npx\"\nenv = { T_TOKEN = \"ghp_FAKEFAKEFAKEFAKE1234\" }\n", "T_TOKEN"),
         (".codex/config.toml", "[mcp_servers.y]\nurl = \"https://h.example/mcp\"\n[mcp_servers.y.oauth]\nclient_secret = \"FAKEFAKEFAKE12\"\n", "oauth.client_secret"),
