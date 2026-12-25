@@ -2,99 +2,125 @@
 
 **Know what's on your Mac, and what your AI put there.**
 
-[Mac App Store](https://apps.apple.com/us/app/installory/id6772879429?mt=12) ·
-[installory.app](https://installory.app/) · Free · MIT · macOS 14+
+Installory is a free Mac app for people who code with AI tools such as Claude
+Code, Codex and Cursor. It shows the developer tools installed on your Mac,
+which ones an AI installed (if you turn on Install History), settings in your
+AI tools worth fixing, and what you could probably remove.
 
-Installory shows what is installed on your Mac, what your AI coding tools
-installed and changed, and what is safe to clean up. It reads Homebrew formulae
-and casks, pip, pipx, persistent uv tools, npm, Cargo, RubyGems, receipt-bearing
-Mac App Store apps, and your AI tools: Claude Code and opencode skills, agent
-CLIs, VS Code and Cursor extensions, and the MCP servers, instruction files and
-permission settings those tools use. It never installs, removes or changes
-software, never runs a command, and never sends your data anywhere: it has no
-internet code of its own. The app itself only reads. When you want to clean
-up, it writes a script or prompt for you to review and run; nothing runs until
-you do.
+**[Download it from the Mac App Store](https://apps.apple.com/us/app/installory/id6772879429?mt=12)**
+(macOS 14 or later). To look around without giving it access to anything,
+choose **Explore with Sample Data** when it opens.
 
-![Installory inventory](files/screenshots/main-window.png)
+It only reads. It never installs, removes or changes software, never runs a
+command, and has no internet code of its own. If you want to clean something
+up, it writes a script for you to read and run yourself.
 
-## Capabilities
+[installory.app](https://installory.app/) ·
+[Privacy](https://installory.app/privacy/) ·
+[Support](https://installory.app/support/) · Free · [MIT](LICENSE)
 
-- **Home checkup**: four plain-English rows, each marked good, worth a
-  look, or not checked yet, with an at-a-glance grid below:
-  - **Installed tools:** how many tools you have, duplicates, and items to review.
-  - **AI tools:** what your AI assistants installed and how their setup looks.
-  - **API keys:** API keys or passwords written in plain text in AI tool
-    config files.
-  - **Disk space:** size on disk and what is safe to free up.
-- **AI Setup audit**: a read-only review of your AI coding setup.
-  - MCP servers declared in Claude Code, Claude Desktop, Cursor, VS Code, Codex
-    and opencode, at user and project level. Flags the same server set up
-    differently in different places, servers whose program is missing,
-    servers that connect over the internet, turned-off servers, and API keys
-    written directly into a server's settings.
-  - Instruction files your agents load into every conversation: `CLAUDE.md`,
-    `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, Cursor rules, GitHub Copilot
-    instructions and Windsurf rules. Flags broken shortcuts, very large files,
-    the older `.cursorrules` file, and projects whose `AGENTS.md` Claude Code
-    does not read.
-  - Permissions and hooks for Claude Code, permissions for Codex: "run anything without
-    asking" modes, a turned-off warning for skip-permissions mode, broad
-    allow rules, commands approved with "don't ask again", commands that run
-    automatically through hooks, and projects that can start their own MCP
-    servers.
-  - Each finding has a plain-English explanation, a suggested fix, and an
-    ask-your-agent prompt. Secret values are masked: you see the key name and
-    file, and at most the first 4 characters of the value.
-- **Ask your AI assistant**: from a package, a duplicate group, a
-  cleanup selection, or a finding, copy a ready-made prompt for Claude Code,
-  Codex, or any assistant. Every prompt asks the agent to explain each command
-  and wait for your OK. Paths under your home folder are shown as `~/…`.
-  Installory only puts the text on your clipboard; it never sends it anywhere.
-- **Copy My Setup for My AI Assistant**: copies a short summary of your
-  installed tools so your assistant's advice fits your Mac. Available from
-  Home, the menu bar, and Settings.
-- **First-run guide**: five steps. It asks for your home folder (read
-  only) and lists what Installory reads (package folders, AI tool settings,
-  editor extensions) and which folders it doesn't open (Documents, Photos,
-  Mail, browser data, passwords and keychain). That is a promise kept in code:
-  the macOS home-folder grant itself is broad. Homebrew outside your home folder is a separate,
-  optional grant. "Explore with Sample Data" works without any folder access.
-- **Install history** (formerly "provenance"): optional and off by default.
-  Matches each tool to the shell command or the Claude Code, Codex or opencode
-  session that installed it, from local shell history and session records.
-  Turn it on in onboarding or Settings → Privacy.
-- **Removal-safety verdicts** (safe / remove with care / leave alone) per
-  package, from reverse-dependency analysis, orphan detection, read-only and
-  denylist status.
-- **Restore points and Move to Trash in cleanup scripts:** before a bulk
-  cleanup, Installory saves a snapshot and offers a restore script. A cleanup
-  script can move file-backed items to the Trash instead of removing them.
-  You run these scripts yourself.
-- **Free-up-space bundle:** the safe, visible, removable packages with the most
-  reclaimable space.
-- **Project workspaces:** stale local projects found in granted folders, sized
-  and sorted by last activity. Never modified.
-- **Plain-language labels**: Possibly Unused (was Review Candidates), Saved Setup
-  (was Baseline), Size on disk (was Measured payload), Install History, and
-  "Runs first" / "Hidden by another copy" for duplicates on your PATH.
-- Unified List and sortable Table views with search by name, scope, or path.
-  Command-F (Edit → Find Packages) focuses search.
-- Plain-English descriptions for every package, including agent skills, CLIs
-  and editor extensions, plus install timing, dependencies, a
-  reverse-dependency tree, and bounded size measurements when available.
-- Cross-manager duplicate analysis, review candidates, cleanup scoring, and a
-  Size on disk view.
-- Hide, pin, and annotate packages.
-- Snapshots, Saved Setup compare with change detection and reinstall scripts,
-  and CSV, Markdown, JSON, and environment-report exports.
-- **Cleanup scripts you review and run yourself.** Single or bulk. Bulk cleanup
-  snapshots first; single-package scripts follow the Always / Ask / Never
-  snapshot preference. Every command runs inside a `( … )` subshell so
-  pasting a script cannot change or close your Terminal session, and each
-  script sheet has a "How to run this" section.
+![Installory's Home screen with sample data: 49 tools with 4 duplicates, 3 problems in AI tools, 1 API key in AI tool settings, and 434.9 MB that can be freed](files/screenshots/main-window.png)
 
-![Generated cleanup script](files/screenshots/cleanup-script.png)
+## What it does
+
+### Checks your AI setup
+
+- **MCP servers** in Claude Code, Claude Desktop, Cursor, VS Code, Codex and
+  opencode, for your account and per project. Points out the same server set up
+  differently in two places, servers whose program is missing, servers that
+  connect over the internet, and servers that are turned off.
+- **API keys and passwords** written in plain text in those settings. You see
+  the key's name and file, and at most the first 4 characters of its value. It
+  recognizes common names and formats, so it can miss one, and it doesn't
+  search your project code or `.env` files.
+- **Instruction files** your agents load into every conversation: `CLAUDE.md`,
+  `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, Cursor rules, GitHub Copilot
+  instructions and Windsurf rules. Points out broken links, very large files,
+  the older `.cursorrules` file, and projects whose `AGENTS.md` Claude Code
+  does not read.
+- **Permissions and hooks**: settings in Claude Code and Codex that let an agent
+  run commands without asking, and commands that Claude Code hooks run by
+  themselves.
+
+Each finding says what it means, suggests a fix, and has a prompt you can copy
+for your AI assistant.
+
+![The AI Setup screen with sample data: a password written in a server's settings, a server set up differently in two places, and a broad permission](files/screenshots/app-store/3-ai-setup-top.png)
+
+### Shows what's installed
+
+- One searchable list of Homebrew formulae and casks, pip, pipx, uv tools, npm,
+  Cargo, RubyGems and Mac App Store apps, plus agent skills, AI command-line
+  tools, and VS Code and Cursor extensions.
+- **Short descriptions** for about 33,000 Homebrew, Python and npm packages,
+  bundled with the app. Most are the package authors' own words. Other packages
+  get a general line such as "A Ruby gem."
+- **Install History**, off by default, looks in your shell history and in Claude
+  Code, Codex and opencode sessions for the command that installed each tool.
+  It can't find one for every tool.
+- Duplicates across package managers, what depends on what, sizes, and projects
+  you haven't touched in a while.
+- Hide, pin and annotate packages, take snapshots and see what changed, and
+  export to CSV, Markdown or JSON.
+
+### Helps you clean up
+
+- Each package is marked **probably fine to remove**, **remove with care** or
+  **leave alone**, with the reason.
+- **Free up space** suggests up to five packages to look at first, chosen by age
+  and size.
+- You get **a script to read and run yourself**. Installory never runs it. Save
+  it and run it with `bash`; the "How to run this" section in the app shows how.
+  If one part fails, the other parts still run and the script lists what failed.
+- A bigger cleanup saves a snapshot first and offers a script that reinstalls
+  what it can.
+- **Ask your AI assistant** copies a ready-made prompt about a package, a
+  duplicate or a cleanup. Every prompt asks the assistant to explain each
+  command and wait for your OK. Installory only puts the text on your clipboard.
+
+A cleanup script looks like this (shortened):
+
+```bash
+(
+failed=()
+
+# === Homebrew Formulae ===
+(
+set -euo pipefail
+echo "→ brew uninstall ripgrep"
+brew uninstall ripgrep
+)
+...
+)
+```
+
+### What "probably fine to remove" means
+
+It means Installory found nothing else on your Mac that depends on the package,
+it isn't on the app's list of tools that many others rely on, and there is a
+normal command to uninstall it.
+
+It does **not** mean you don't use it. Installory can't see:
+
+- whether you, your scripts or your projects still use a tool;
+- tools in folders you haven't allowed, or that it doesn't read, such as apps
+  you dragged in from a website;
+- package managers it doesn't know, such as conda.
+
+Read the script before you run it. A reinstall can bring back a newer version,
+and it doesn't bring back a tool's settings or an agent skill.
+
+### What it opens
+
+It asks for your home folder, read only, and separately for Homebrew's folder,
+which is usually outside it. In your home folder it opens package folders, AI tool
+settings and editor extensions, and it looks at file and folder names in your
+other folders to find projects. It skips Documents, Desktop, Downloads,
+Pictures, Movies, Music and most of Library. **If you keep projects in Documents
+or Desktop, add that folder yourself.**
+
+macOS gives the app access to the whole home folder, so this is a rule in
+Installory's code, not a limit macOS enforces.
 
 ## Safety guarantees
 
@@ -111,16 +137,16 @@ you do.
 - **AI tool settings stay private:** from `~/.claude.json`, Installory keeps
   only MCP server entries. It never keeps or shows the sign-in, account,
   history or other data stored in that file.
-- **Secrets are masked at parse time:** API keys, tokens and passwords found in
-  AI tool config files are masked as soon as the file is read (first four
-  characters at most). The raw value is never stored, exported, or put in a
-  copied prompt.
-- **Local privacy:** install history is off by default, redacted before it is
-  stored, and never leaves the Mac.
+- **Secrets are masked when a file is read:** API keys, tokens and passwords that
+  Installory recognizes in AI tool settings are cut to four characters at most
+  before anything is shown, exported or put in a copied prompt. It goes by
+  common names and formats, so an unusual one can be missed.
+- **Install History stays on your Mac:** it is off by default, and secrets it
+  recognizes are removed before anything is stored.
 
-CI checks the source and the built app for subprocess, networking, file-change,
-entitlement and bookmark rules with `scripts/check-invariants.sh`. It is a
-tripwire, not a proof. See
+CI checks the source and the built app for code that runs programs, uses the
+network or changes files, and for extra permissions, with
+`scripts/check-invariants.sh`. It is a tripwire, not a proof. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together.
 
 ## Build and test
@@ -144,10 +170,11 @@ Run the Core suite without Xcode:
 
 ```bash
 cd Installory
-swift test
+swift test --no-parallel
 ```
 
-CI runs XCTest and Swift Testing separately with
+Keep `--no-parallel`: some tests measure time, and fail on a busy machine when
+everything runs at once. CI runs XCTest and Swift Testing separately with
 `swift test --no-parallel --disable-swift-testing` and
 `swift test --no-parallel --disable-xctest`.
 
@@ -171,10 +198,16 @@ Check the product invariants:
 ```
 
 Add `--binary <path to Installory.app>` to also check what a built app imports,
-links and embeds.
+links and embeds. `./scripts/check-invariants-selftest.sh` tests the check itself
+and also runs on Linux.
 
-The offline description corpus has its own
-[maintenance runbook](scripts/generate-descriptions/README.md).
+The bundled descriptions have their own
+[maintenance runbook](scripts/generate-descriptions/README.md). Test that tool
+with:
+
+```bash
+python3 -m unittest discover -s scripts/generate-descriptions/tests -p 'test_*.py'
+```
 
 ## Structure
 
@@ -186,11 +219,13 @@ The offline description corpus has its own
 - `App/Resources/` — app assets, privacy manifest, legal notices, and bundled
   descriptions.
 - `project.yml` — XcodeGen source of truth.
-- `.github/workflows/test.yml` — Core, app, Release-build, and invariant gates.
+- `.github/workflows/test.yml` — script, description, Core, app, Release-build
+  and invariant checks.
 - `docs/` — [architecture](docs/ARCHITECTURE.md) and the
   [App Store listing draft](docs/app-store-listing.md).
 
-The only package dependency is GRDB, pinned to the 7.10 minor series. New
+The only package dependency is GRDB 7.10. `Installory/Package.resolved` holds the
+exact version, and `regenerate-xcode.sh` hands it to the app project too. New
 scanners must remain filesystem-only; managers that require executing a command
 are deliberate gaps.
 
@@ -203,9 +238,10 @@ are deliberate gaps.
 
 ## Release
 
-Release notes for 1.6.1 (current) and earlier versions, the App Review
-note, and the archive checklist are in [RELEASE.md](RELEASE.md). Historical
-audits and implementation plans live in Git history rather than the working tree.
+1.6.1 is the version on the App Store. This README describes the code on `main`,
+which can be ahead of it. Release notes, the App Review note and the release
+checklist are in [RELEASE.md](RELEASE.md). Old audits and plans live in Git
+history rather than the working tree.
 
 ## License
 
