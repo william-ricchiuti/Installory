@@ -1,7 +1,8 @@
 # Installory architecture
 
-For engineers and reviewers. Describes the code on `main` in November 2026
-(1.6.1, the current App Store version). User-facing features are in [README.md](../README.md).
+For engineers and reviewers. Describes the code on `main` in December 2026,
+which is ahead of the App Store version (1.6.1). User-facing features are in
+[README.md](../README.md).
 
 ## Design rules
 
@@ -23,7 +24,7 @@ in the built app (a tripwire, not a proof; see "Invariants and CI").
    own database and to a destination the user picks in a Save panel.
 4. **Bounded and private.** Reads through `DirectoryAccessProvider`'s bounded
    readers have a byte limit; some scanner metadata reads and Saved Setup
-   import don't yet (bounded reads are planned for 1.6.2). Data from shell
+   import may not (see the callers of `data(contentsOf:)` without a limit). Data from shell
    history, agent logs and AI tool configs is redacted or masked before it is
    stored or shown, and personal folders (Documents, Desktop, Pictures,
    Library and others, `PersonalFolders`) are skipped when looking for
@@ -65,7 +66,8 @@ App/
                                 descriptions.json
 project.yml                     XcodeGen source of truth (Installory.xcodeproj
                                 is generated and gitignored)
-scripts/check-invariants.sh     product invariant gate
+scripts/check-invariants.sh     product invariant gate, with its own self-test
+scripts/generate-descriptions/  builds the bundled descriptions.json
 ```
 
 The only dependency is GRDB (7.10.x).
@@ -113,8 +115,8 @@ flowchart LR
    uninstall and never cascades deletes into install history.
 5. **AppCoordinator** swaps the new inventory in once, persists it with
    `PackageDAO.replaceAll` and a `ScanRun` record, takes the automatic
-   first-scan snapshot, then runs project-workspace discovery (in memory only)
-   and, last, install history.
+   first-scan snapshot, then runs project-workspace discovery, the AI Setup check
+   (both in memory only) and, last, install history.
 6. **Analyses** (removal safety, duplicates, Possibly Unused, Free-up-space
    bundle, Size on disk, agent-stack health) are pure functions over the
    inventory and are recomputed from it, not stored.
@@ -228,9 +230,11 @@ reviews it in a sheet, then copies or saves it. Installory never runs it.
   cannot change or close the user's shell. Inside it, each manager group
   (and each Python, Node or Ruby installation) runs in its own strict-mode
   subshell: a group stops at its first error, the other groups still run,
-  and the script ends by naming the groups that failed. The script sheet
-  adds a "How to run this" section that recommends saving the file and
-  running it with `bash`.
+  and the script ends by naming the groups that failed. A group's result is
+  checked on the line after its closing `)`. Never write `( … ) || …`: the
+  shell then ignores `set -e` inside the group, and a failure goes unnoticed.
+  The script sheet adds a "How to run this" section that tells the user to save
+  the file and run it with `bash`, not to paste it into zsh.
 - Move to Trash names each item after its own folder (never package
   metadata), unique within the script, under a quoted
   `"$HOME/.Trash/installory-<time>"`. Package names starting with `-`, and
@@ -257,63 +261,78 @@ reviews it in a sheet, then copies or saves it. Installory never runs it.
 
 ## Invariants and CI
 
-`scripts/check-invariants.sh` fails the build when, in Swift code under
-`Installory/Sources` or `App/Sources` (comments ignored, including a trailing
-`// …` or a one-line `/* … */`):
+`scripts/check-invariants.sh` first removes comments and the text inside string
+literals from the Swift code under `Installory/Sources` and `App/Sources` (code
+inside `\( … )` stays), and joins calls that are split over lines. It fails the
+build when:
 
-- a subprocess or dynamic-loading API appears: `Process` in any form
-  (`Process()`, `Foundation.Process`, a stored metatype), `posix_spawn`,
-  `fork`/`exec*`/`system(`, `popen`, `NSTask`, `NSUserScriptTask`,
-  `NSUserUnixTask`, `NSAppleScript`, `dlopen`/`dlsym`, `NSClassFromString`;
-- a networking API appears: `URLSession`, `URLRequest`, `URLProtocol`, the
-  `NW*` types, `CFNetwork`/`CFStream*`, `NSURLConnection`, `WKWebView`,
-  `SFSafariViewController`, `getaddrinfo`, `socket(`, or `import` of Network,
-  WebKit or SafariServices;
-- the app opens URLs or apps (`NSWorkspace.shared.open…`, `openURL`);
-- a file is deleted, moved, copied, linked or has its attributes changed, or a
-  write happens outside the two files that save user-chosen exports
-  (`AppCoordinator`, `ScriptSheetView`);
+- code runs programs or loads code by name: `Process` in any form,
+  `posix_spawn`, `fork`/`exec*`/`system(`, `popen`, `NSTask`, the
+  `NSUser…Task` types, `NSAppleScript`, `OSAScript`, `NSXPCConnection`,
+  `SMAppService`, `dlopen`/`dlsym`, `NSClassFromString`, `objc_getClass`;
+- code uses the network: `URLSession`, `URLRequest`, the `NW*` types,
+  `CFNetwork`/`CFStream*`/`CFSocket*`, `WKWebView`, `AsyncImage`, `AVPlayer`,
+  `getaddrinfo`, `socket(` and similar, or any form of `import` of Network,
+  WebKit, CloudKit, MultipeerConnectivity and similar frameworks;
+- `Data(contentsOf:)`, `String(contentsOf:)` or `.lines` on a URL appears, all of
+  which accept a web address, outside the three files that read local files;
+- the app opens URLs or apps, or stores `NSWorkspace.shared` under another name
+  (only methods called on it directly can be checked);
+- a file is deleted, moved, copied, linked, opened for writing or has its
+  attributes changed, or a write happens outside the two files that save
+  user-chosen exports (`AppCoordinator`, `ScriptSheetView`);
 - `bookmarkData(` is called anywhere but `FolderAccessManager`, or that file
   loses `.securityScopeAllowOnlyReadAccess`;
+- `project.yml` or `Package.swift` adds a package other than GRDB, a plugin or a
+  binary, turns off the hardened runtime, or sets entitlements through build
+  settings;
 - the entitlements file or `project.yml` differs from the three approved keys;
-- `Installory.xcodeproj` is tracked in Git.
+- a production source file isn't Swift, or `Installory.xcodeproj` is tracked in
+  Git.
 
 `scripts/check-invariants.sh --binary <Installory.app>` checks the compiled app
-as well: no imported subprocess, socket, `getaddrinfo`, `nw_*` or `dlopen`
-symbols and no `NSTask`/`NSURLSession`/`WKWebView`-style classes (`nm -u`); no
-Network, WebKit, CFNetwork, NetworkExtension or SafariServices framework
-(`otool -L`); only allowed web addresses in its strings; and, when signed, the
-three entitlements and no network entitlement.
+as well: no imported subprocess, socket, `nw_*`, `dlopen` or file-changing C
+calls and no `NSTask`/`NSURLSession`/`WKWebView`-style classes (`nm -u`); no
+network, web, cloud or scripting framework (`otool -L`); only allowed web
+addresses in its strings; and, when signed, exactly the three entitlements plus
+what Xcode adds when signing. It fails if one of those tools can't read the app.
 
 The source check is pattern-based; it is a tripwire, not a proof. The binary
-check catches what a renamed or indirect call would slip past it. Code review
-still matters.
+check catches much of what a renamed or indirect call would slip past it, but it
+can't see `FileManager` calls. Code review still matters.
 
-`.github/workflows/test.yml` runs on pushes to `main` and on pull requests
-(macOS 15 runners):
+`scripts/check-invariants-selftest.sh` feeds good and bad samples to the check.
+Add a sample there whenever a rule changes.
 
-- **InstalloryCore job:** invariants, `swift build`, XCTest
-  (`--disable-swift-testing`), then Swift Testing (`--disable-xctest`), both
-  with `--no-parallel`; then sample cleanup scripts (every manager, plus names
-  with spaces, quotes and `$(…)`) are written, never run, and linted with
-  `shellcheck -S warning`.
-- **InstalloryApp job:** pinned, checksum-verified XcodeGen; regenerate the
-  project; invariants again; Debug app tests unsigned; unsigned Release build;
-  the binary check on that build. The test step also fails when the test host
+`.github/workflows/test.yml` runs on pushes to `main` and on pull requests:
+
+- **Scripts and descriptions job** (Linux): the description tool's tests, a check
+  that the bundled `descriptions.json` is valid and complete enough, and the
+  invariant self-test.
+- **InstalloryCore job** (macOS 15): invariants and their self-test,
+  `swift build`, XCTest (`--disable-swift-testing`), then Swift Testing
+  (`--disable-xctest`), both with `--no-parallel`; then sample cleanup scripts
+  (every manager, plus names with spaces, quotes and `$(…)`) are written and
+  linted with `shellcheck -S warning`.
+- **InstalloryApp job** (macOS 15): pinned, checksum-verified XcodeGen;
+  regenerate the project and check that `Info.plist` and the entitlements didn't
+  change; invariants again; Debug app tests unsigned; unsigned Release build; the
+  binary check on that build; a check that the app used the GRDB version in
+  `Installory/Package.resolved`. The test step also fails when the test host
   crashed, because xcodebuild relaunches a crashed host and can still report
   success (Xcode 27 doesn't log the relaunch, so the step looks for new
   Installory crash reports too).
 
 ## Testing strategy
 
-- **Core** (as of 2026-11-23: 1,006 Swift Testing and 36 XCTest tests): scanners and auditors run against
+- **Core** (over 1,000 tests, Swift Testing and XCTest): scanners and auditors run against
   fixture trees through in-memory `DirectoryAccessProvider` fakes, never the
   developer's real home. AgentConfig has fixture configs for every supported
   client (`Fixtures/agent-config/`), including secrets that must come out
   masked. Other suites cover reconciliation, migrations, provenance matching
   and redaction, script output (subshell wrapping, eligibility), prompt
   guardrails and redaction, checkup rows, and `UserHome`.
-- **App** (as of 2026-11-23: 92 Swift Testing and 3 XCTest tests): coordinator persistence, onboarding
+- **App** (about 100 tests): coordinator persistence, onboarding
   flow and access plan, Home checkup mapping, canonical directories.
 - **Manual:** a signed, sandboxed build with a real home-folder grant is the
   only way to exercise bookmarks end to end; see the hands-on step in
