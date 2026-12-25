@@ -92,6 +92,8 @@ final class AppCoordinator {
     /// "Updating install history…" status. At most one collection runs: a new
     /// scan, a single-manager rescan or Clear History cancels it and waits.
     private(set) var isCollectingInstallHistory = false
+    /// When install history was last read in this launch.
+    private(set) var installHistoryReadAt: Date?
     @ObservationIgnored private var installHistoryTask: Task<Void, Never>?
     @ObservationIgnored private var installHistoryGeneration = 0
     /// File-cache writes of the running collection. Closed synchronously when
@@ -253,6 +255,12 @@ final class AppCoordinator {
     var provenanceCollection: Bool = false {
         didSet {
             if !provenanceCollection { stopInstallHistoryCollection() }
+            // A running scan starts the collection itself when it ends.
+            guard provenanceCollection, !oldValue,
+                  hasHydratedPersistedState, !isScanning,
+                  !packages.isEmpty, provenanceAccessGranted
+            else { return }
+            startInstallHistoryCollection()
         }
     }
 
@@ -362,6 +370,13 @@ final class AppCoordinator {
     /// rather than flipping the stored toggle.
     var installHistoryNeedsHomeAccess: Bool {
         !isDemoMode && provenanceCollection && !provenanceAccessGranted
+    }
+
+    /// Install history is on but hasn't been read yet, so a missing trace says
+    /// nothing about a package. False once a collection has finished.
+    var installHistoryNotReadYet: Bool {
+        !isDemoMode && provenanceCollection
+            && installHistoryReadAt == nil && provenanceByPackageId.isEmpty
     }
 
     // MARK: - Computed: AI setup
@@ -649,7 +664,8 @@ final class AppCoordinator {
     /// Packages whose provenance evidence indicates installation during an AI assistant session.
     /// Empty when provenance collection is off or no evidence is attributed to an AI session.
     var aiInstalledPackages: [Package] {
-        inventoryDerivedCache.aiInstalledPackages(
+        guard isDemoMode || provenanceCollection else { return [] }
+        return inventoryDerivedCache.aiInstalledPackages(
             for: packages,
             provenance: provenanceByPackageId
         )
@@ -1903,7 +1919,7 @@ final class AppCoordinator {
     /// The open panel title and surrounding Settings UI copy explicitly name what
     /// will be read: `~/.zsh_history`, `~/.bash_history`,
     /// `~/.local/share/fish/fish_history`, `~/.claude/projects/`,
-    /// `~/.codex/sessions/`, and `~/.local/share/opencode/opencode.db`.
+    /// `~/.codex/sessions/`, `~/.codex/archived_sessions/`, and `~/.local/share/opencode/opencode.db`.
     func requestProvenanceAccess() async {
         _ = await requestFolder(UserHome.directory)
     }
@@ -1935,6 +1951,7 @@ final class AppCoordinator {
         do {
             try await persistence.deleteAll()
             provenanceByPackageId = [:]
+            installHistoryReadAt = nil
             actionError = nil
         } catch {
             actionError = "Couldn't erase install history. Your saved evidence is still on disk. \(error.localizedDescription)"
@@ -2353,6 +2370,7 @@ final class AppCoordinator {
             uniquingKeysWith: { _, newest in newest }
         )
         provenanceByPackageId = byId
+        installHistoryReadAt = Date()
         if let persistence = provenancePersistence {
             do {
                 try await persistence.upsertAll(evidenceList)
