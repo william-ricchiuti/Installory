@@ -49,8 +49,8 @@ struct ScanBoundsAndLinksTests {
         #expect(sizer.isSpent)
 
         let noTime = DirectorySizeLimits(
-            maxEntriesPerMeasurement: 10, maxBytesPerMeasurement: 1_000, maxDurationPerMeasurement: .zero,
-            maxEntriesPerScan: 10, maxBytesPerScan: 1_000, maxDurationPerScan: .seconds(10)
+            maxEntriesPerMeasurement: 10, maxBytesPerMeasurement: 1_000, maxDurationPerMeasurement: .seconds(10),
+            maxEntriesPerScan: 10, maxBytesPerScan: 1_000, maxDurationPerScan: .zero
         )
         let access = InMemoryDirectoryAccessProvider.make { b in
             for index in 0..<50 { b.addFile(at: URL(fileURLWithPath: "/lib/\(index)"), data: Data()) }
@@ -61,8 +61,17 @@ struct ScanBoundsAndLinksTests {
             (0..<50).map { .file(URL(fileURLWithPath: "/lib/\($0)")) },
             constrainedTo: URL(fileURLWithPath: "/lib")
         )
-        #expect(result == .incomplete(.timeLimit))
+        #expect(result == .incomplete(.scanTimeLimit))
         #expect(trace.entries.count < 10)
+
+        // The files of one folder are checked for links once, together.
+        let shared = DirectoryAccessTrace()
+        var sizer2 = BoundedDirectorySizer(directoryAccess: TracingDirectoryAccessProvider(base: access, trace: shared))
+        #expect(try await sizer2.measure(
+            (0..<50).map { .file(URL(fileURLWithPath: "/lib/\($0)")) },
+            constrainedTo: URL(fileURLWithPath: "/lib")
+        ) == .complete(0))
+        #expect(shared.entries.filter { $0.operation == .resolvingSymlinks }.count == 2)
     }
 
     // MARK: - Links into personal folders
