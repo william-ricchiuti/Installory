@@ -51,6 +51,25 @@ public struct VersionChange: Sendable, Identifiable {
     }
 }
 
+/// Which packages a snapshot was taken of.
+public enum SnapshotScope: Sendable {
+    /// Everything that was installed.
+    case everything
+    /// Only the packages about to be removed.
+    case selection
+}
+
+extension SnapshotReason {
+    /// Snapshots taken before a removal record only the packages being removed.
+    /// The reason is stored with every snapshot, so this holds for old ones too.
+    public var scope: SnapshotScope {
+        switch self {
+        case .manual, .autoFirstScan: .everything
+        case .preCleanup, .preUninstall: .selection
+        }
+    }
+}
+
 /// Returns what changed between a snapshot and the live package inventory.
 ///
 /// Matching is on `(manager, qualifier, name)`, with version added for RubyGems
@@ -61,9 +80,18 @@ public struct VersionChange: Sendable, Identifiable {
 /// - **VersionChanged**: present in both but at different versions.
 ///   These are never also in `added` or `removed`.
 ///
+/// A snapshot of a selection says nothing about the rest of the Mac: every other
+/// package was already there, so `added` stays empty for one of those. `scope`
+/// defaults to what the snapshot's reason implies; pass `.everything` if a full
+/// inventory was recorded.
+///
 /// An empty `SnapshotChangeSet` is a normal outcome — nothing changed.
 /// Pure: no I/O, no clock access.
-public func snapshotChanges(from snapshot: Snapshot, to livePackages: [Package]) -> SnapshotChangeSet {
+public func snapshotChanges(
+    from snapshot: Snapshot,
+    to livePackages: [Package],
+    scope: SnapshotScope? = nil
+) -> SnapshotChangeSet {
     var snapshotByIdentity: [SnapshotIdentity: SnapshotPackage] = [:]
     var snapshotManagerByIdentity: [SnapshotIdentity: PackageManager] = [:]
     for (manager, packages) in snapshot.payload.managers {
@@ -94,7 +122,8 @@ public func snapshotChanges(from snapshot: Snapshot, to livePackages: [Package])
     let liveKeys = Set(liveByIdentity.keys)
 
     // Added: in live but not in snapshot
-    let added = liveKeys.subtracting(snapshotKeys)
+    let recordedEverything = (scope ?? snapshot.reason.scope) == .everything
+    let added = (recordedEverything ? liveKeys.subtracting(snapshotKeys) : [])
         .compactMap { liveByIdentity[$0] }
         .sorted {
             snapshotIdentityPrecedes(
@@ -138,9 +167,9 @@ public func snapshotChanges(from snapshot: Snapshot, to livePackages: [Package])
                   snapPkg.version != livePkg.version
             else { return nil }
             return VersionChange(
-                name: identity.name,
+                name: livePkg.name,
                 manager: identity.manager,
-                qualifier: identity.qualifier,
+                qualifier: livePkg.qualifier,
                 oldVersion: snapPkg.version,
                 newVersion: livePkg.version
             )
@@ -228,6 +257,11 @@ public func snapshotDiff(snapshot: Snapshot, livePackages: [Package]) -> [Missin
 /// Most managers treat a version change as one installation changing in place.
 /// RubyGems is different: several versions can coexist in one qualifier, so its
 /// version participates in snapshot identity and produces add/remove changes.
+///
+/// Python names are compared the way pip does (`typing_extensions` and
+/// `typing-extensions` are one package; its metadata has used both spellings).
+/// Sign-in details in a recorded address are ignored, so a snapshot that still
+/// holds them matches a scan that no longer does.
 private struct SnapshotIdentity: Hashable {
     let manager: PackageManager
     let qualifier: String?
@@ -236,8 +270,11 @@ private struct SnapshotIdentity: Hashable {
 
     init(manager: PackageManager, qualifier: String?, name: String, version: String) {
         self.manager = manager
-        self.qualifier = qualifier
-        self.name = name
+        self.qualifier = qualifier.map(ExportText.withoutCredentials)
+        self.name = switch manager {
+        case .pip, .pipx, .uv: PackageIdentity.normalizedName(name, manager: manager)
+        default: name
+        }
         self.versionDiscriminator = manager == .gem ? version : nil
     }
 }

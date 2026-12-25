@@ -72,23 +72,12 @@ public actor SnapshotManager {
         reason: SnapshotReason,
         note: String?
     ) async throws -> Snapshot {
-        var grouped: [PackageManager: [SnapshotPackage]] = [:]
-        for pkg in packages {
-            grouped[pkg.manager, default: []].append(
-                SnapshotPackage(
-                    name: pkg.name,
-                    version: pkg.version,
-                    qualifier: pkg.qualifier,
-                    isExplicit: pkg.isExplicit
-                )
-            )
-        }
         let snapshot = Snapshot(
             id: UUID(),
             createdAt: now(),
             reason: reason,
             note: note,
-            payload: SnapshotPayload(managers: grouped)
+            payload: SnapshotPayload(packages: packages)
         )
         try await database.pool.write { db in
             try snapshot.insert(db)
