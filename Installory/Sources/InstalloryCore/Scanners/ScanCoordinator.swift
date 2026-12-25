@@ -15,6 +15,8 @@ public enum ScanEvent: Sendable {
 public actor ScanCoordinator {
     private let scanners: [any PackageScanner]
     private let timeouts: [PackageManager: TimeInterval]
+    private let lastKnown: [Package]
+    private let directoryAccess: any DirectoryAccessProvider
 
     // npm is given the highest budget because deep nvm trees with many node
     // versions each carrying a large global node_modules can take noticeably
@@ -24,11 +26,22 @@ public actor ScanCoordinator {
         .pipx: 5, .uv: 8, .cargo: 5, .gem: 5, .mas: 5,
     ]
 
+    /// - Parameters:
+    ///   - lastKnown: the inventory from the previous scan. With it, a package
+    ///     missing from a new result is dropped only when the place it was
+    ///     installed could be read. Packages in a folder that refused access
+    ///     are kept, and packages of a tool that was removed altogether are
+    ///     cleared instead of staying forever.
+    ///   - directoryAccess: used only to look at those places.
     public init(
         scanners: [any PackageScanner],
-        timeouts: [PackageManager: TimeInterval] = [:]
+        timeouts: [PackageManager: TimeInterval] = [:],
+        lastKnown: [Package] = [],
+        directoryAccess: any DirectoryAccessProvider = SystemDirectoryAccessProvider()
     ) {
         self.scanners = scanners
+        self.lastKnown = lastKnown
+        self.directoryAccess = directoryAccess
         self.timeouts = Self.defaultTimeouts.merging(timeouts) { _, override in override }
     }
 
@@ -37,6 +50,8 @@ public actor ScanCoordinator {
     public func scan() -> AsyncStream<ScanEvent> {
         let scanners = self.scanners
         let timeouts = self.timeouts
+        let lastKnown = self.lastKnown
+        let directoryAccess = self.directoryAccess
         return AsyncStream { (continuation: AsyncStream<ScanEvent>.Continuation) in
             let producer = Task.detached {
                 var allPackages: [Package] = []
@@ -48,6 +63,8 @@ public actor ScanCoordinator {
                     for scanner in scanners {
                         let mgr = scanner.manager
                         let timeoutSecs = timeouts[mgr] ?? 30
+                        let managed = scanner.managedPackageManagers
+                        let previous = lastKnown.filter { managed.contains($0.manager) }
 
                         group.addTask {
                             guard !Task.isCancelled else { return nil }
@@ -55,20 +72,36 @@ public actor ScanCoordinator {
                             continuation.yield(.scannerStarted(mgr))
                             let start = Date()
                             let status: ScannerStatus
-                            let packages: [Package]
+                            var packages: [Package]
                             do {
                                 let pkgs = try await withTimeout(timeoutSecs) {
                                     guard await scanner.isAvailable() else {
                                         throw ScannerUnavailable(reason: scanner.unavailableReason)
                                     }
-                                    return try await scanner.scan()
+                                    let found = try await scanner.scan()
+                                    return found + ScanCoordinator.packagesToKeep(
+                                        from: previous,
+                                        afterFinding: found,
+                                        directoryAccess: directoryAccess
+                                    )
                                 }
                                 let ms = Int(Date().timeIntervalSince(start) * 1000)
                                 status = .succeeded(count: pkgs.count, durationMs: ms)
                                 packages = pkgs
                             } catch let unavailable as ScannerUnavailable {
-                                status = .skipped(reason: unavailable.reason)
-                                packages = []
+                                let remaining = try? await withTimeout(timeoutSecs) {
+                                    ScanCoordinator.packagesRemainingAfterRemoval(
+                                        from: previous,
+                                        directoryAccess: directoryAccess
+                                    )
+                                }
+                                if let remaining {
+                                    status = .skipped(reason: ScanCoordinator.noLongerInstalledReason)
+                                    packages = remaining
+                                } else {
+                                    status = .skipped(reason: unavailable.reason)
+                                    packages = []
+                                }
                             } catch is TimeoutError {
                                 let ms = Int(Date().timeIntervalSince(start) * 1000)
                                 status = .timedOut(durationMs: ms)
@@ -118,6 +151,42 @@ extension ScanCoordinator {
     /// because it hasn't been granted yet. The app matches on it to tell
     /// "not granted" apart from "not installed".
     public static let accessNeededReason = "Installory needs read access to this tool's folder"
+
+    /// Skip reason used when a tool that an earlier scan found has been removed.
+    /// The packages sent with it are the ones to keep; `ScanInventoryReconciler`
+    /// clears the rest.
+    public static let noLongerInstalledReason = "No longer on this Mac"
+
+    /// Last-known packages that a successful scan didn't find but can't rule
+    /// out either, because the place they were installed couldn't be read.
+    nonisolated static func packagesToKeep(
+        from previous: [Package],
+        afterFinding found: [Package],
+        directoryAccess: any DirectoryAccessProvider
+    ) -> [Package] {
+        let foundIDs = Set(found.map(\.id))
+        var check = LastKnownPackageCheck(directoryAccess: directoryAccess)
+        return previous.filter { package in
+            guard !foundIDs.contains(package.id) else { return false }
+            // Nothing says where it was, so a successful scan is the best answer.
+            guard package.installPath != nil || package.qualifier?.hasPrefix("/") == true else {
+                return false
+            }
+            return check.outcome(for: package) == .unknown
+        }
+    }
+
+    /// The last-known packages that may still be there after a scanner reported
+    /// its tool missing, or nil when none of them is known to be gone.
+    nonisolated static func packagesRemainingAfterRemoval(
+        from previous: [Package],
+        directoryAccess: any DirectoryAccessProvider
+    ) -> [Package]? {
+        guard !previous.isEmpty else { return nil }
+        var check = LastKnownPackageCheck(directoryAccess: directoryAccess)
+        let remaining = previous.filter { check.outcome(for: $0) != .gone }
+        return remaining.count < previous.count ? remaining : nil
+    }
 
     /// True when `error`, or any error it wraps, is a file-permission refusal.
     nonisolated static func isPermissionDenied(_ error: any Error) -> Bool {

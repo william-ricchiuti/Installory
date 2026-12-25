@@ -215,6 +215,56 @@ struct ScannerRealFoldersTests {
         }
     }
 
+    @Test("packages in a folder that stopped being readable are kept, others update")
+    func refusedFolderKeepsItsPackages() async throws {
+        let home = try TemporaryHome()
+        try home.addExtension(".vscode/extensions", publisher: "golang", name: "go", version: "0.50.0")
+        try home.addExtension(".vscode/extensions", publisher: "x", name: "removed", version: "1.0.0")
+        try home.addExtension(".cursor/extensions", publisher: "a", name: "b", version: "1.0.0")
+        let before = try await EditorExtensionScanner(homeDirectory: home.url).scan()
+        #expect(before.count == 3)
+
+        try home.remove(".vscode/extensions/x.removed-1.0.0")
+        let access = RefusingProvider(refused: [home.url.appendingPathComponent(".cursor/extensions")])
+        let after = await rescan(
+            EditorExtensionScanner(homeDirectory: home.url, directoryAccess: access),
+            lastKnown: before,
+            directoryAccess: access
+        )
+        #expect(Set(after.packages.map(\.name)) == ["golang.go", "a.b"])
+    }
+
+    @Test("a removed tool loses its packages, but only when its place can be read")
+    func removedTool() async throws {
+        let home = try TemporaryHome()
+        try home.addSkill(".agents/skills/bar")
+        try home.addExtension(".vscode/extensions", publisher: "golang", name: "go", version: "0.50.0")
+        try home.write(".cargo/bin/rg")
+        try home.write(".cargo/.crates2.json", #"{"installs":{"ripgrep 14.1.0 (registry+x)":{"bins":["rg"]}}}"#)
+        try home.write(".gem/ruby/3.4.0/specifications/jekyll-4.3.0.gemspec")
+
+        let makers: [@Sendable (any DirectoryAccessProvider) -> any PackageScanner] = [
+            { [url = home.url] in AgentSkillScanner(homeDirectory: url, directoryAccess: $0) },
+            { [url = home.url] in AgentCliScanner(homeDirectory: url, directoryAccess: $0) },
+            { [url = home.url] in EditorExtensionScanner(homeDirectory: url, directoryAccess: $0) },
+            { [url = home.url] in CargoScanner(directoryAccess: $0, homeDirectory: url, environment: .empty) },
+            { [url = home.url] in GemScanner(directoryAccess: $0, homeDirectory: url, environment: .empty) },
+        ]
+        try home.write(".claude/settings.json")
+        var before: [[Package]] = []
+        for make in makers { before.append(try await make(SystemDirectoryAccessProvider()).scan()) }
+        #expect(before.allSatisfy { !$0.isEmpty })
+
+        for folder in [".agents", ".vscode", ".cargo", ".gem", ".claude"] { try home.remove(folder) }
+        let refused = RefusingProvider(refused: [home.url])
+        for (make, packages) in zip(makers, before) {
+            let unknown = await rescan(make(refused), lastKnown: packages, directoryAccess: refused)
+            #expect(unknown.packages == packages, "kept while home can't be read")
+            let gone = await rescan(make(SystemDirectoryAccessProvider()), lastKnown: packages)
+            #expect(gone.packages.isEmpty, "\(packages.map(\.id)) status \(String(describing: gone.status))")
+        }
+    }
+
     // MARK: - Agent tools
 
     @Test("an agent's size leaves out skills and extensions, and Claude Code shows its version")
