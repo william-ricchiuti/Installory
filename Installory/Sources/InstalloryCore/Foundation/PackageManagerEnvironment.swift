@@ -45,8 +45,15 @@ public struct PackageManagerEnvironment: Sendable {
         absoluteDirectory(named: "NVM_DIR") ?? fallback
     }
 
-    func pipxHome(fallback: URL) -> URL {
-        absoluteDirectory(named: "PIPX_HOME") ?? fallback
+    /// Where pipx may keep its tools: `$PIPX_HOME` when the app can see it,
+    /// otherwise every default pipx has used on a Mac. `~/.local/pipx` is the
+    /// usual one, some versions use Application Support, and
+    /// `~/.local/share/pipx` is the Linux default that people carry over.
+    /// Only pipx's own folder inside `~/Library` is ever looked at.
+    func pipxHomes(homeDirectory: URL) -> [URL] {
+        if let override = absoluteDirectory(named: "PIPX_HOME") { return [override] }
+        return [".local/pipx", "Library/Application Support/pipx", ".local/share/pipx"]
+            .map { homeDirectory.appendingPathComponent($0) }
     }
 
     func uvToolDirectory(fallback: URL) -> URL {

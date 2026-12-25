@@ -63,9 +63,9 @@ public struct PathDiscovery: Sendable {
             candidate = environment.nvmDirectory(fallback: fallbackRoot)
                 .appendingPathComponent("versions/node")
         case .pipxVenvs:
-            let fallbackRoot = homeDirectory.appendingPathComponent(".local/share/pipx")
-            candidate = environment.pipxHome(fallback: fallbackRoot)
-                .appendingPathComponent("venvs")
+            return environment.pipxHomes(homeDirectory: homeDirectory)
+                .map { $0.appendingPathComponent("venvs") }
+                .first { checkExists($0.path) }
         case .voltaNode, .bunGlobal, .rbenvVersions:
             candidate = fallback
         }
@@ -87,7 +87,7 @@ public enum ManagerDirectory: CaseIterable, Sendable {
     case nvmNode         // ~/.nvm/versions/node
     case voltaNode       // ~/.volta/tools/image/node
     case bunGlobal       // ~/.bun/install/global
-    case pipxVenvs       // ~/.local/share/pipx/venvs
+    case pipxVenvs       // ~/.local/pipx/venvs
     case rbenvVersions   // ~/.rbenv/versions
 
     /// The absolute path to check for this directory.
@@ -98,8 +98,46 @@ public enum ManagerDirectory: CaseIterable, Sendable {
         case .nvmNode:        return "\(home)/.nvm/versions/node"
         case .voltaNode:      return "\(home)/.volta/tools/image/node"
         case .bunGlobal:      return "\(home)/.bun/install/global"
-        case .pipxVenvs:      return "\(home)/.local/share/pipx/venvs"
+        case .pipxVenvs:      return "\(home)/.local/pipx/venvs"
         case .rbenvVersions:  return "\(home)/.rbenv/versions"
         }
+    }
+}
+
+// MARK: - Personal folders behind links
+
+/// Spots links that lead into a personal folder.
+///
+/// `PersonalFolders` goes by a folder's own path, so `~/code` passes even when
+/// it is a link to `~/Documents/code`. This check follows the link first.
+struct PersonalFolderLinkCheck: Sendable {
+    let home: URL
+    let directoryAccess: any DirectoryAccessProvider
+
+    /// True when `url` isn't written as a path in a personal folder but ends
+    /// up in one (or in a different one) once links are followed.
+    func leadsIntoPersonalFolder(_ url: URL) -> Bool {
+        let resolved = directoryAccess.resolvingSymlinks(at: url)
+        guard resolved.path != url.path,
+              let target = personalFolder(containing: resolved) else { return false }
+        return target != personalFolder(containing: url)
+    }
+
+    /// The lowercased name of the personal folder that `url` is, or is inside.
+    /// Case is ignored because the default Mac file system ignores it.
+    func personalFolder(containing url: URL) -> String? {
+        let path = url.standardizedFileURL.pathComponents
+        for home in [home, directoryAccess.resolvingSymlinks(at: home)] {
+            let homePath = home.standardizedFileURL.pathComponents
+            guard path.count > homePath.count,
+                  path.prefix(homePath.count).elementsEqual(homePath) else { continue }
+            let name = path[homePath.count]
+            let lowered = name.lowercased()
+            if PersonalFolders.isPersonal(home.appendingPathComponent(name), home: home)
+                || PersonalFolders.names.contains(where: { $0.lowercased() == lowered }) {
+                return lowered
+            }
+        }
+        return nil
     }
 }

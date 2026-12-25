@@ -1,7 +1,7 @@
 import Foundation
 
-/// Scans pipx-managed command-line tools by reading each venv under
-/// `~/.local/share/pipx/venvs`.
+/// Scans pipx-managed command-line tools by reading each venv in pipx's
+/// `venvs` folder (see ``PackageManagerEnvironment`` for where that can be).
 ///
 /// pipx keeps one tool per virtual environment. Installory reports the main
 /// package for each venv, not every dependency inside that venv.
@@ -29,7 +29,7 @@ public struct PipxScanner: PackageScanner, Sendable {
 
     public func isAvailable() async -> Bool {
         guard !Task.isCancelled else { return false }
-        let isAvailable = directoryAccess.fileExists(at: venvsRoot)
+        let isAvailable = venvsRoots.contains { directoryAccess.fileExists(at: $0) }
         return !Task.isCancelled && isAvailable
     }
 
@@ -42,11 +42,18 @@ public struct PipxScanner: PackageScanner, Sendable {
         denials.reset()
         var sizer = BoundedDirectorySizer(directoryAccess: directoryAccess)
         var packages: [Package] = []
-        for venv in denials.contents(of: venvsRoot, using: directoryAccess)
-            .sorted(by: { $0.path < $1.path }) {
+        var seenVenvs: Set<String> = []
+        for root in venvsRoots {
             try Task.checkCancellation()
-            if let package = try await packageForToolVenv(venv, sizer: &sizer) {
-                packages.append(package)
+            for venv in denials.contents(of: root, using: directoryAccess)
+                .sorted(by: { $0.path < $1.path }) {
+                try Task.checkCancellation()
+                guard !personalFolders.leadsIntoPersonalFolder(venv),
+                      seenVenvs.insert(directoryAccess.resolvingSymlinks(at: venv).path).inserted
+                else { continue }
+                if let package = try await packageForToolVenv(venv, root: root, sizer: &sizer) {
+                    packages.append(package)
+                }
             }
         }
         try Task.checkCancellation()
@@ -54,18 +61,19 @@ public struct PipxScanner: PackageScanner, Sendable {
         return packages
     }
 
-    private var venvsRoot: URL {
-        environment.pipxHome(
-            fallback: homeDirectory
-                .appendingPathComponent(".local")
-                .appendingPathComponent("share")
-                .appendingPathComponent("pipx")
-        )
-            .appendingPathComponent("venvs")
+    private var venvsRoots: [URL] {
+        environment.pipxHomes(homeDirectory: homeDirectory)
+            .map { $0.appendingPathComponent("venvs") }
+            .filter { !personalFolders.leadsIntoPersonalFolder($0) }
+    }
+
+    private var personalFolders: PersonalFolderLinkCheck {
+        PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
     }
 
     private func packageForToolVenv(
         _ venvDir: URL,
+        root: URL,
         sizer: inout BoundedDirectorySizer
     ) async throws -> Package? {
         try Task.checkCancellation()
@@ -90,9 +98,10 @@ public struct PipxScanner: PackageScanner, Sendable {
             return try await makePackage(
                 name: selected.info.name,
                 version: selected.info.version,
-                dependencies: selected.info.requiresDist.map(PythonRequirement.distributionName),
+                dependencies: PythonRequirement.requiredNames(from: selected.info.requiresDist),
                 distInfoDir: selected.directory,
                 venvDir: venvDir,
+                root: root,
                 sizer: &sizer
             )
         }
@@ -107,6 +116,7 @@ public struct PipxScanner: PackageScanner, Sendable {
             dependencies: [],
             distInfoDir: nil,
             venvDir: venvDir,
+            root: root,
             sizer: &sizer
         )
     }
@@ -180,6 +190,7 @@ public struct PipxScanner: PackageScanner, Sendable {
         dependencies: [String],
         distInfoDir: URL?,
         venvDir: URL,
+        root: URL,
         sizer: inout BoundedDirectorySizer
     ) async throws -> Package {
         // `pipx --suffix` creates multiple environment directories whose main
@@ -190,7 +201,7 @@ public struct PipxScanner: PackageScanner, Sendable {
         let qualifier = venvDir.path
         let sizeBytes = try await sizer.measure(
             [.tree(venvDir)],
-            constrainedTo: venvsRoot
+            constrainedTo: root
         ).sizeBytes
         return Package(
             id: "pipx:\(qualifier):\(name)",
