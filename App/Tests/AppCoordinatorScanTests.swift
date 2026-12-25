@@ -433,6 +433,29 @@ struct AppCoordinatorScanTests {
         #expect(await store.note(for: "brew::ffmpeg") == "note 50")
     }
 
+    // MARK: Cleanup selection
+
+    @Test("Hiding a package unticks it, and a search still finds it")
+    func hiddenPackagesCanBeFoundAgain() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try Database(directory: directory)
+        let aom = package("aom")
+        try PackageDAO(database: database).replaceAll(with: [aom, package("wget")])
+        let coordinator = AppCoordinator(dataDirectoryOverride: directory)
+        await coordinator.hydratePersistedState()
+        coordinator.sidebarSelection = .all
+        coordinator.searchQuery = ""
+        coordinator.selectedForCleanup = [aom.id]
+
+        coordinator.toggleHidden(aom.id)
+
+        #expect(coordinator.selectedForCleanup.isEmpty)
+        #expect(!coordinator.filteredPackageSource.contains { $0.id == aom.id })
+        coordinator.searchQuery = "aom"
+        #expect(coordinator.filteredPackageSource.map(\.id) == [aom.id])
+    }
+
     // MARK: Folder paths
 
     @Test("A path no allowed folder covers isn't reported as gone")

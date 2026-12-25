@@ -538,9 +538,14 @@ final class AppCoordinator {
 
     /// Order-preserving source shared by List and Table presentation. Each mode
     /// applies only its own persisted sort preference after filtering.
+    ///
+    /// Hidden packages stay out of the plain list but do match a search, which
+    /// is how a package is found again to unhide it.
     var filteredPackageSource: [Package] {
-        packages
-            .filter { !isHidden($0.id) }
+        let isSearching = !searchQuery
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return packages
+            .filter { isSearching || !isHidden($0.id) }
             .filtered(by: sidebarSelection, query: searchQuery)
     }
 
