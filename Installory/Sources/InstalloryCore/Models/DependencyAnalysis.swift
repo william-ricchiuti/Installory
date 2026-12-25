@@ -24,7 +24,10 @@ extension [Package] {
     /// - `isReadOnly == false`
     /// - it is not denylisted (defaults to `Denylist.default`)
     /// - no other package in the **same manager and qualifier** lists its name
-    ///   in `dependencies`
+    ///   in `dependencies`, and no other manager's package runs on it
+    /// - it isn't something whose use never shows in a package list: an app, a
+    ///   version manager, a project's own Python package, or a program in
+    ///   `programsInUse`
     ///
     /// The result is sorted by manager raw value, then name, for deterministic
     /// output. The input array is never mutated.
@@ -32,45 +35,23 @@ extension [Package] {
     /// - Parameter denylist: The denylist to apply; defaults to
     ///   `Denylist.default`. Pass a custom `Denylist` in tests or when the
     ///   caller needs to suppress specific packages.
+    /// - Parameter programsInUse: What the user's AI tools run. Defaults to
+    ///   nothing known.
     /// - Returns: Orphan candidates, sorted manager-then-name.
-    public func orphanedPackages(denylist: Denylist = .default) -> [Package] {
-        // Build a reverse-dependent index keyed on manager, qualifier, and
-        // normalized package name.
-        // For every package P, each name in P.dependencies gets an entry
-        // recording that P depends on it.
-        var reverseDependents: [DependencyKey: Set<String>] = [:]
-        for pkg in self {
-            for dep in pkg.dependencies {
-                for scope in PackageIdentity.dependencyScopes(of: pkg) {
-                    let key = DependencyKey(
-                        manager: scope.manager,
-                        qualifier: scope.qualifier,
-                        name: dep
-                    )
-                    reverseDependents[key, default: []].insert(pkg.id)
-                }
-            }
-        }
-
-        // Homebrew runtimes that other managers' packages run on (node@22 with
-        // npm globals, uv with uv tools, …) are never orphans.
-        let hostIDs = Set(RuntimeHosting.hostedPackageIDs(in: self).keys)
-
+    public func orphanedPackages(
+        denylist: Denylist = .default,
+        programsInUse: ProgramsInUse = .none
+    ) -> [Package] {
+        let index = ReverseDependencyIndex(packages: self)
         return self
             .filter { pkg in
-                guard pkg.manager.participatesInDependencyAnalysis else { return false }
-                guard !hostIDs.contains(pkg.id) else { return false }
-                guard pkg.isExplicit else { return false }
-                guard !pkg.isReadOnly else { return false }
-                guard !denylist.isDenylisted(pkg) else { return false }
-                let key = DependencyKey(
-                    manager: pkg.manager,
-                    qualifier: pkg.qualifier,
-                    name: pkg.name
-                )
-                // Orphan if reverse-dependent set is absent (no one depends on
-                // it at all) or explicitly empty.
-                return reverseDependents[key]?.isEmpty ?? true
+                pkg.manager.participatesInDependencyAnalysis
+                    && pkg.isExplicit
+                    && !pkg.isReadOnly
+                    && !denylist.isDenylisted(pkg)
+                    && programsInUse.reason(for: pkg) == nil
+                    && RemovalSafetyAnalysis.hiddenUseReason(for: pkg, denylist: denylist) == nil
+                    && !index.isUsed(pkg)
             }
             .sorted {
                 if $0.manager.rawValue != $1.manager.rawValue {
@@ -84,29 +65,44 @@ extension [Package] {
 
 }
 
-private struct DependencyKey: Hashable {
-    let manager: PackageManager
-    let qualifier: String?
-    let name: String
-
-    init(manager: PackageManager, qualifier: String?, name: String) {
-        self.manager = manager
-        self.qualifier = qualifier
-        self.name = PackageIdentity.normalizedName(name, manager: manager)
-    }
-}
-
 /// Shared package-name identity rules used when comparing scanner output with
 /// package-manager metadata or install commands.
 enum PackageIdentity {
     /// Where a package's dependency names point. Usually its own manager and
     /// qualifier; a Homebrew cask's receipt lists both formula and cask
-    /// dependencies by name, so its names are matched against both.
+    /// dependencies by name, so its names are matched against both. A gem can
+    /// also use gems from the home gem folder of the same Ruby version, and a
+    /// gem in that folder can use gems from any Ruby of that version.
     static func dependencyScopes(of package: Package) -> [(manager: PackageManager, qualifier: String?)] {
         if package.manager == .brewCask {
             return [(.brewCask, package.qualifier), (.brew, nil)]
         }
+        if let folder = gemFolder(of: package) {
+            return [(.gem, package.qualifier), (.gem, "\(folder.isHome ? "any" : "home")-gems-\(folder.rubyVersion)")]
+        }
         return [(package.manager, package.qualifier)]
+    }
+
+    /// The scopes under which other packages may have recorded a dependency on
+    /// this one. The counterpart of `dependencyScopes(of:)`.
+    static func lookupScopes(of package: Package) -> [(manager: PackageManager, qualifier: String?)] {
+        var scopes = [(manager: package.manager, qualifier: package.qualifier)]
+        if let folder = gemFolder(of: package) {
+            scopes.append((.gem, "any-gems-\(folder.rubyVersion)"))
+            if folder.isHome { scopes.append((.gem, "home-gems-\(folder.rubyVersion)")) }
+        }
+        return scopes
+    }
+
+    /// Ruby version and kind of a gem's `<root>/<version>/specifications` folder.
+    static func gemFolder(of package: Package) -> (rubyVersion: String, isHome: Bool)? {
+        guard package.manager == .gem, let qualifier = package.qualifier else { return nil }
+        let parts = qualifier.split(separator: "/")
+        guard parts.count > 2, parts.last == "specifications" else { return nil }
+        let version = String(parts[parts.count - 2])
+        guard version.first?.isNumber == true else { return nil }
+        let isHome = qualifier.contains("/.gem/ruby/") || qualifier.contains("/.local/share/gem/ruby/")
+        return (version, isHome)
     }
 
     static func normalizedName(_ name: String, manager: PackageManager) -> String {

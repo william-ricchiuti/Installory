@@ -82,3 +82,53 @@ extension ScannerStatus {
         return false
     }
 }
+
+// MARK: - Read-only packages
+
+/// Says who looks after a read-only row, so tools the user installed with pnpm
+/// or Bun aren't called parts of macOS.
+enum PackageOwnerCopy {
+    private enum Owner { case pnpm, bun, homebrew, system }
+
+    private static func owner(of package: Package) -> Owner {
+        let qualifier = package.qualifier ?? ""
+        switch package.manager {
+        case .npm where qualifier.contains("/.bun/"): return .bun
+        case .npm where qualifier.contains("/pnpm/global/"): return .pnpm
+        case .pip where isInHomebrew(qualifier) || isInHomebrew(package.installPath?.path ?? ""): return .homebrew
+        default: return .system
+        }
+    }
+
+    private static func isInHomebrew(_ path: String) -> Bool {
+        path.hasPrefix("/opt/homebrew/") || path.hasPrefix("/usr/local/")
+    }
+
+    static func readOnlyLabel(for package: Package) -> String {
+        switch owner(of: package) {
+        case .pnpm: "Managed by pnpm (read-only)"
+        case .bun: "Managed by Bun (read-only)"
+        case .homebrew: "Managed by Homebrew (read-only)"
+        case .system: "System (read-only)"
+        }
+    }
+
+    static func readOnlyRemovalText(for package: Package) -> String {
+        switch owner(of: package) {
+        case .pnpm: "Installed with pnpm. To remove it, run in Terminal: pnpm remove -g \(package.name)"
+        case .bun: "Installed with Bun. To remove it, run in Terminal: bun remove -g \(package.name)"
+        case .homebrew: "Homebrew installed this for one of its own packages, so remove that package with Homebrew instead."
+        case .system: "This is a system package and cannot be removed."
+        }
+    }
+
+    /// One line for the tooltip of a row that can't be ticked.
+    static func readOnlyTooltip(for package: Package) -> String {
+        switch owner(of: package) {
+        case .pnpm: "\(package.name) was installed with pnpm; remove it with pnpm"
+        case .bun: "\(package.name) was installed with Bun; remove it with Bun"
+        case .homebrew: "\(package.name) belongs to a Homebrew package; remove that one instead"
+        case .system: "\(package.name) is a read-only system package and cannot be removed"
+        }
+    }
+}

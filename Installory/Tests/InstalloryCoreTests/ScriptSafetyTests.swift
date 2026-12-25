@@ -3,7 +3,7 @@ import Testing
 @testable import InstalloryCore
 
 /// Review findings CL-5, CL-12, CL-13, CL-14. Scripts are only syntax-checked
-/// here (`bash -n`); generated scripts are never executed by tests.
+/// here (`bash -n`). `ScriptExecutionTests` runs them against stand-in managers.
 @Suite("Cleanup script safety (2026-11 review)")
 struct ScriptSafetyTests {
     private func package(
@@ -93,6 +93,29 @@ struct ScriptSafetyTests {
         #expect(!hostile.isRemovalScriptEligible(strategy: .uninstall))
     }
 
+    // MARK: - Commented-out delete lines are safe to uncomment
+
+    @Test("the commented delete line for a skill quotes its path")
+    func skillDeleteCommentIsQuoted() {
+        let skill = package(.agentSkill, "pdf tools", qualifier: "/Users/x/.claude/skills", installPath: "/Users/x/.claude/skills/pdf tools")
+        let noManifest = package(.agentSkill, "pdf", qualifier: "/Users/x/.claude/skills")
+        let script = ScriptGenerator().generate(packages: [skill, noManifest]).scriptText
+        #expect(lines(script).contains("# rm -rf '/Users/x/.claude/skills/pdf tools'"))
+        #expect(lines(script).contains("# rm -rf /Users/x/.claude/skills/pdf"))
+        #expect(ScriptGenerator().removalCommand(for: skill)?.hasPrefix("# rm -rf '/Users/x/.claude/skills/pdf tools'") == true)
+    }
+
+    // MARK: - npm aliases
+
+    @Test("an npm package installed under another name is removed by that name")
+    func npmAliasUsesFolderName() {
+        let root = "/opt/homebrew/lib/node_modules"
+        let alias = package(.npm, "typescript", qualifier: root, installPath: root + "/ts4")
+        let scoped = package(.npm, "@types/node", qualifier: root, installPath: root + "/@types/node")
+        #expect(ScriptGenerator().removalCommand(for: alias)?.contains(" uninstall -g ts4 --prefix ") == true)
+        #expect(ScriptGenerator().removalCommand(for: scoped)?.contains(" uninstall -g @types/node --prefix ") == true)
+    }
+
     // MARK: - CL-12: Homebrew's Python is protected
 
     @Test("pip packages on Homebrew's Python are commented out with an explanation")
@@ -105,20 +128,23 @@ struct ScriptSafetyTests {
         #expect(lines(script).contains { $0.hasPrefix("/Users/x/.pyenv/versions/3.12.1/bin/python3.12 -m pip uninstall -y rich") })
         #expect(!protected.isRemovalScriptEligible(strategy: .uninstall))
         #expect(pyenv.isRemovalScriptEligible(strategy: .uninstall))
+
+        let uv = package(.pip, "rich", qualifier: "/Users/x/.local/share/uv/python/cpython-3.13.1-macos-aarch64-none/bin/python3.13")
+        #expect(!uv.isRemovalScriptEligible)
+        #expect(ScriptGenerator().removalCommand(for: uv)?.contains("uv's Python blocks pip") == true)
     }
 
     // MARK: - One failure doesn't stop the rest
 
-    @Test("each group runs in its own strict subshell and failures are summarised")
-    func groupsAreIsolated() throws {
+    @Test("every command sits inside the outer brackets and has its own check")
+    func stepsAreChecked() throws {
         let script = ScriptGenerator().generate(packages: [
             package(.brew, "jq"),
             package(.npm, "eslint", qualifier: "/opt/homebrew/lib/node_modules"),
         ]).scriptText
         let all = lines(script)
-        #expect(all.filter { $0 == "set -euo pipefail" }.count == 2, "\(script)")
-        #expect(all.contains { $0.hasPrefix(") || failed+=(\"Homebrew Formulae\")") })
-        #expect(all.contains { $0.hasPrefix(") || failed+=(") && $0.contains("npm") })
+        #expect(all.contains("[ $? -eq 0 ] || failed+=('Homebrew Formulae: jq')"), "\(script)")
+        #expect(all.contains { $0.hasPrefix("[ $? -eq 0 ] || failed+=('npm (global: ") && $0.hasSuffix(": eslint')") })
         #expect(script.contains("failed=()"))
         #expect(script.contains(#"${#failed[@]}"#))
         // Nothing executable sits outside the outer subshell.

@@ -81,6 +81,13 @@ struct DashboardView: View {
 
     // MARK: - At a glance
 
+    /// Clears the shared search first, so a card never opens a list that an old
+    /// search has filtered down.
+    private func show(_ destination: SidebarSelection) {
+        coordinator.searchQuery = ""
+        coordinator.sidebarSelection = destination
+    }
+
     private var atAGlance: some View {
         let bundle = coordinator.freeUpSpaceBundle
         let aiThisWeek = coordinator.aiInstalledThisWeekCount()
@@ -104,7 +111,7 @@ struct DashboardView: View {
                     systemImage: "shippingbox",
                     tint: .blue
                 ) {
-                    coordinator.sidebarSelection = .all
+                    show(.all)
                 }
 
                 StatCard(
@@ -113,29 +120,30 @@ struct DashboardView: View {
                     systemImage: "chart.bar.xaxis",
                     tint: .indigo
                 ) {
-                    coordinator.sidebarSelection = .diskUsage
+                    show(.diskUsage)
                 }
 
                 if !bundle.isEmpty {
                     StatCard(
-                        title: "Safe to free up",
+                        title: "Could free up",
                         value: byteLabel(bundle.totalReclaimableBytes),
-                        subtitle: "\(bundle.candidates.count) \(bundle.candidates.count == 1 ? "package" : "packages")",
+                        subtitle: "\(bundle.candidates.count) suggested \(bundle.candidates.count == 1 ? "package" : "packages")",
                         systemImage: "sparkles",
                         tint: .green
                     ) {
-                        coordinator.sidebarSelection = .diskUsage
+                        show(.diskUsage)
                     }
                 }
 
-                if aiThisWeek > 0 {
+                // Same condition as the sidebar row the card opens.
+                if aiThisWeek > 0, coordinator.isDemoMode || coordinator.provenanceCollection {
                     StatCard(
                         title: "AI installed this week",
                         value: "\(aiThisWeek)",
                         systemImage: "sparkle",
                         tint: .pink
                     ) {
-                        coordinator.sidebarSelection = .aiInstalled
+                        show(.aiInstalled)
                     }
                 }
 
@@ -146,7 +154,7 @@ struct DashboardView: View {
                         systemImage: "leaf.circle",
                         tint: .orange
                     ) {
-                        coordinator.sidebarSelection = .orphans
+                        show(.orphans)
                     }
                 }
 
@@ -157,7 +165,7 @@ struct DashboardView: View {
                         systemImage: "doc.on.doc",
                         tint: .purple
                     ) {
-                        coordinator.sidebarSelection = .duplicates
+                        show(.duplicates)
                     }
                 }
 
@@ -168,7 +176,7 @@ struct DashboardView: View {
                         systemImage: "link.badge.plus",
                         tint: .red
                     ) {
-                        coordinator.sidebarSelection = .skills
+                        show(.skills)
                     }
                 }
             }
@@ -177,16 +185,42 @@ struct DashboardView: View {
 
     // MARK: - Empty state
 
+    @ViewBuilder
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label("Welcome to Installory", systemImage: "shippingbox")
-        } description: {
-            Text("Grant Installory read access to a package directory, then run a scan to see what's installed on this Mac.")
-        } actions: {
-            Button("Grant Access") {
-                Task { await coordinator.grantCustomDirectory() }
+        if coordinator.isOpeningSavedResults, !coordinator.isScanning {
+            ProgressView("Opening your saved results\u{2026}")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if coordinator.isScanning {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(coordinator.statusSummary)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            .buttonStyle(.borderedProminent)
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if coordinator.folderAccess.hasAnyGrant {
+            ContentUnavailableView {
+                Label("No Packages to Show", systemImage: "shippingbox")
+            } description: {
+                Text("Installory has no packages from the folders you allowed. Scan them, or use Add Folder in the sidebar to allow another one.")
+            } actions: {
+                Button("Scan Now") {
+                    Task { await coordinator.refresh() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else {
+            ContentUnavailableView {
+                Label("Welcome to Installory", systemImage: "shippingbox")
+            } description: {
+                Text("Grant Installory read access to a package directory, then run a scan to see what's installed on this Mac.")
+            } actions: {
+                Button("Grant Access") {
+                    Task { await coordinator.grantCustomDirectory() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -293,6 +327,7 @@ private struct CheckupRowView: View {
     private func perform(_ command: CheckupCommand) {
         switch command {
         case .navigate(let destination):
+            coordinator.searchQuery = ""
             coordinator.sidebarSelection = destination
         case .grantHomeAccess:
             Task { await coordinator.grantDirectory(suggestedPath: UserHome.directory.path) }
@@ -316,6 +351,11 @@ private struct StatCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var accessibilityText: String {
+        guard let subtitle else { return "\(title), \(value)" }
+        return "\(title), \(value), \(subtitle)"
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 10) {
@@ -337,7 +377,7 @@ private struct StatCard: View {
                     if let subtitle {
                         Text(subtitle)
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -352,7 +392,7 @@ private struct StatCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(value)")
+        .accessibilityLabel(accessibilityText)
     }
 }
 

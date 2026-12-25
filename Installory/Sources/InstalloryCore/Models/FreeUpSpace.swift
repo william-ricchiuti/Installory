@@ -7,9 +7,9 @@ import Foundation
 /// `RemovalSafety` verdict is `.safe` and a generated removal script would
 /// contain a runnable command for it.
 /// It is **not** a usage signal — Installory has no usage telemetry, so a
-/// high-ranked package is "old and/or large", not "unused".
+/// high-ranked package is large, not "unused".
 public struct FreeUpSpaceBundle: Sendable, Equatable {
-    /// Highest-score safe-to-remove candidates, sorted highest-first.
+    /// The biggest safe-to-remove candidates, biggest first.
     public let candidates: [CleanupScore]
     /// Sum of measured `sizeBytes` across `candidates`. Unknown sizes are
     /// treated as zero (they contribute nothing), never inferred.
@@ -28,7 +28,8 @@ public struct FreeUpSpaceBundle: Sendable, Equatable {
 /// Pure functions that turn existing cleanup signals into a single
 /// "free up space" bundle.
 public enum FreeUpSpace {
-    /// Returns the top `limit` safe-to-remove packages ranked by cleanup score.
+    /// Returns the top `limit` safe-to-remove packages that free the most space.
+    /// Equal sizes are ordered by cleanup score, then name.
     ///
     /// A package qualifies when all of the following hold:
     /// - its `RemovalSafetyAnalysis` verdict is `.safe` (read-only, App Store,
@@ -48,18 +49,21 @@ public enum FreeUpSpace {
     ///   - orphanedIDs: Orphan-candidate ids (`[Package].orphanedPackages`).
     ///     Pass a precomputed set to avoid recomputing it; `nil` computes it
     ///     from `packages` with `denylist`.
+    ///     A precomputed set must use the same `programsInUse`.
+    ///   - programsInUse: What the user's AI tools run; those are never offered.
     ///   - excludingPackageIDs: Package ids never to include, such as hidden rows.
     public static func bundle(
         packages: [Package],
         now: Date,
         reverseDependencyIndex: ReverseDependencyIndex,
         denylist: Denylist = .default,
+        programsInUse: ProgramsInUse = .none,
         orphanedIDs: Set<String>? = nil,
         excludingPackageIDs: Set<String> = [],
         limit: Int = 5
     ) -> FreeUpSpaceBundle {
         let orphans = orphanedIDs
-            ?? Set(packages.orphanedPackages(denylist: denylist).map(\.id))
+            ?? Set(packages.orphanedPackages(denylist: denylist, programsInUse: programsInUse).map(\.id))
         let safe = cleanupScores(for: packages, now: now).filter { scored in
             let package = scored.package
             guard !excludingPackageIDs.contains(package.id),
@@ -73,9 +77,17 @@ public enum FreeUpSpace {
                 for: package,
                 reverseDependencyIndex: reverseDependencyIndex,
                 orphanedIDs: orphans,
-                denylist: denylist
+                denylist: denylist,
+                programsInUse: programsInUse
             )
             return verdict.safety == .safe
+        }
+        .sorted { lhs, rhs in
+            let left = lhs.package.sizeBytes ?? 0
+            let right = rhs.package.sizeBytes ?? 0
+            if left != right { return left > right }
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return (lhs.package.name, lhs.package.id) < (rhs.package.name, rhs.package.id)
         }
         return FreeUpSpaceBundle(candidates: Array(safe.prefix(max(0, limit))))
     }

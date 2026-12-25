@@ -73,6 +73,44 @@ No other companies' product names (Claude, Codex, Cursor): Apple discourages
 trademarks in keywords and it can cause a rejection. The description names
 those tools where it describes what the app reads, which is allowed.
 
+## Changes for 1.6.2 (draft, not released)
+
+The text above is what the App Store shows today. A description can only change
+with a new version, so these go in with 1.6.2. Count the characters again after
+pasting.
+
+1. Line 3 of the description.
+   - Old: "and tells you what's safe to clean up."
+   - New: "and helps you decide what to clean up."
+2. SEE WHAT YOUR AI INSTALLED, first line.
+   - Old: "in one searchable list, each with a plain-English description."
+   - New: "in one searchable list, with short descriptions."
+3. SEE WHAT YOUR AI INSTALLED, second line.
+   - Old: "Optional Install History matches tools to the terminal command or AI
+     session that installed them. Off until you turn it on, and it stays on your
+     Mac."
+   - New: "Optional Install History looks for the terminal command or AI session
+     that installed each tool. It can't find every one. Off until you turn it on,
+     and it stays on your Mac."
+4. CLEAN UP WITHOUT THE FEAR, first line.
+   - Old: "Every package is marked safe to remove, remove with care, or leave
+     alone."
+   - New: "Every package is marked probably fine to remove, remove with care, or
+     leave alone, with the reason. Installory can't tell whether you still use it,
+     so the choice stays yours."
+5. CHECK YOUR AI SETUP, first line.
+   - Old: "Cursor, VS Code, Codex and opencode, in one list."
+   - New: "Cursor, VS Code, Codex, opencode, Gemini CLI and Windsurf, in one list."
+6. CLEAN UP WITHOUT THE FEAR, third line.
+   - Old: "A bigger cleanup saves a restore point first."
+   - New: "A bigger cleanup saves a snapshot first, and offers a script that
+     reinstalls what it can."
+
+Screenshot 5's caption changes from "Know what's safe to remove, then you decide"
+to "See what you could remove, then you decide". "The removals that free the most
+space" stays: the list is sorted by size. Retake all five: the current ones
+show the old wording and an example Python package marked safe.
+
 ## What's New in 1.6.1
 
 Same text as in [RELEASE.md](../RELEASE.md). 1,091 characters.
@@ -84,8 +122,9 @@ Same text as in [RELEASE.md](../RELEASE.md). 1,091 characters.
 
 ## Accessibility labels
 
-Declare **Dark Interface** and **Reduced Motion**, which the app supports today.
-Declare VoiceOver only after a full VoiceOver pass of the common tasks
+On 2026-12-25 the store page said that no accessibility features were declared.
+Check **Dark Interface** and **Reduced Motion** once by hand in the current app,
+then declare them. Declare VoiceOver only after a full VoiceOver pass of the common tasks
 (labels exist and the AI Setup accessibility crash is fixed, but no end-to-end
 VoiceOver test has been done).
 
@@ -100,6 +139,10 @@ Files are in `files/screenshots/app-store/`, rendered from sample data.
 | 3 | `2-ai-setup-mcp.png` | See every MCP server your AI tools use |
 | 4 | `4-detail.png` | See what your AI assistant installed |
 | 5 | `5-safe-remove.png` | Know what's safe to remove, then you decide |
+
+On 2026-12-25 the store page showed the MCP server picture second and the API key
+picture third. The order above is the intended one; the key picture is easier to
+understand.
 
 The sample-data banner is visible in some screenshots; App Review generally
 accepts sample data.

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Scans Python packages by walking `*.dist-info` directories inside each
-/// interpreter's `site-packages` directories.
+/// Scans Python packages by walking `*.dist-info` directories, and the older
+/// `*.egg-info` ones, inside each interpreter's `site-packages` directories.
 ///
 /// No Python or `pip` invocation is made. All data comes from reading
 /// `METADATA`, `RECORD`, `INSTALLER`, and `REQUESTED` files directly.
@@ -46,7 +46,10 @@ public struct PipScanner: PackageScanner, Sendable {
         for interpreter in interpreters {
             try Task.checkCancellation()
             let found = try await packagesFor(interpreter: interpreter, sizer: &sizer)
-            packages += found.filter { seen.insert($0.id).inserted }
+            // One package can leave two records with its name spelled two ways.
+            packages += found.filter {
+                seen.insert("\($0.qualifier ?? "")\n" + PackageIdentity.normalizedName($0.name, manager: .pip)).inserted
+            }
         }
         try Task.checkCancellation()
         if packages.isEmpty, discovery.sawPermissionDenial {
@@ -63,72 +66,119 @@ public struct PipScanner: PackageScanner, Sendable {
         sizer: inout BoundedDirectorySizer
     ) async throws -> [Package] {
         try Task.checkCancellation()
-        var packages: [Package] = []
+        var found: [InstalledDistribution] = []
         for sitePackages in interpreter.sitePackages.sorted(by: { $0.path < $1.path }) {
             try Task.checkCancellation()
-            packages += try await packagesIn(
-                sitePackages: sitePackages,
+            found += try distributions(in: sitePackages)
+        }
+
+        // Names pip marked as asked for by the user. See `dependencyNames`.
+        let requestedNames = Set(found.lazy
+            .filter(\.info.requestedMarkerPresent)
+            .map { PackageIdentity.normalizedName($0.info.name, manager: .pip) })
+
+        var packages: [Package] = []
+        for distribution in found {
+            try Task.checkCancellation()
+            packages.append(try await makePackage(
+                distribution,
+                requestedNames: requestedNames,
                 interpreter: interpreter,
                 sizer: &sizer
-            )
+            ))
         }
         try Task.checkCancellation()
         return packages
     }
 
-    private func packagesIn(
-        sitePackages: URL,
-        interpreter: PythonInterpreter,
-        sizer: inout BoundedDirectorySizer
-    ) async throws -> [Package] {
+    private struct InstalledDistribution {
+        let info: DistInfo
+        let directory: URL
+        let sitePackages: URL
+    }
+
+    /// Reads every package in one `site-packages` folder. An entry that can't
+    /// be read is left out without affecting the others.
+    private func distributions(in sitePackages: URL) throws -> [InstalledDistribution] {
         try Task.checkCancellation()
         let entries = denials.contents(of: sitePackages, using: directoryAccess)
+            .sorted(by: { $0.path < $1.path })
         try Task.checkCancellation()
-        var packages: [Package] = []
-        for entry in entries.sorted(by: { $0.path < $1.path })
-            where entry.lastPathComponent.hasSuffix(".dist-info") {
-            try Task.checkCancellation()
-            if let package = try await makePackage(
-                distInfoDir: entry,
-                sitePackages: sitePackages,
-                interpreter: interpreter,
-                sizer: &sizer
-            ) {
-                packages.append(package)
+
+        // `.dist-info` first, so it wins when a package has left both behind.
+        let readers: [(suffix: String, read: (URL) throws -> DistInfo)] = [
+            (".dist-info", { try parser.parse(directory: $0, includingRecord: false) }),
+            (".egg-info", parser.parseEggInfo(at:)),
+        ]
+        var result: [InstalledDistribution] = []
+        for reader in readers {
+            // pip renames a folder to start with `~` while it replaces a package.
+            // One left behind by a failed update isn't an installed package.
+            for entry in entries where entry.lastPathComponent.hasSuffix(reader.suffix)
+                && !entry.lastPathComponent.hasPrefix("~") {
+                try Task.checkCancellation()
+                do {
+                    let info = try reader.read(entry)
+                    result.append(InstalledDistribution(
+                        info: info,
+                        directory: entry,
+                        sitePackages: sitePackages
+                    ))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    continue
+                }
             }
         }
-        try Task.checkCancellation()
-        return packages
+        return result
+    }
+
+    /// The packages `info` needs.
+    ///
+    /// Requirements of an optional extra ("pytest, if you want to run the
+    /// tests") aren't real dependencies when the user installed that package
+    /// for its own sake. When they didn't, the extra is the likely reason it is
+    /// there (`uvicorn[standard]` brings `uvloop`), and the metadata doesn't say
+    /// which extras were chosen, so the link is kept.
+    private static func dependencyNames(
+        of info: DistInfo,
+        requestedNames: Set<String>
+    ) -> [String] {
+        info.requiresDist.compactMap { requirement in
+            let name = PythonRequirement.distributionName(from: requirement)
+            if PythonRequirement.needsExtra(requirement),
+               requestedNames.contains(PackageIdentity.normalizedName(name, manager: .pip)) {
+                return nil
+            }
+            return name
+        }
     }
 
     private func makePackage(
-        distInfoDir: URL,
-        sitePackages: URL,
+        _ distribution: InstalledDistribution,
+        requestedNames: Set<String>,
         interpreter: PythonInterpreter,
         sizer: inout BoundedDirectorySizer
-    ) async throws -> Package? {
-        let distInfo: DistInfo
-        do {
-            distInfo = try parser.parse(directory: distInfoDir)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return nil
-        }
+    ) async throws -> Package {
+        let distInfo = distribution.info
+        let distInfoDir = distribution.directory
+        let sitePackages = distribution.sitePackages
         try Task.checkCancellation()
 
         let executablePath = interpreter.executable.path
-        let deps = distInfo.requiresDist.map(PythonRequirement.distributionName)
-        let sizeRoots = try safeRecordRoots(
-            distInfo.recordPaths,
+        let deps = Self.dependencyNames(of: distInfo, requestedNames: requestedNames)
+        // Reading and checking every package's file list takes far longer than
+        // reading the packages. With many environments it would use up the whole
+        // time limit, and then no package would be listed at all.
+        let sizeRoots = sizer.isSpent ? nil : try safeRecordRoots(
+            try parser.parseRecordIfPresent(in: distInfoDir),
             sitePackages: sitePackages,
             interpreter: interpreter
         )
         let sizeBytes: Int64?
         if let sizeRoots, !sizeRoots.isEmpty {
-            let installRoot = interpreter.executable
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
+            let installRoot = Self.installRoot(of: interpreter, holding: sitePackages)
             sizeBytes = try await sizer.measure(
                 sizeRoots,
                 constrainedTo: installRoot
@@ -150,26 +200,37 @@ public struct PipScanner: PackageScanner, Sendable {
             isExplicit: Self.isExplicit(distInfo),
             isReadOnly: interpreter.isSystem || Self.isOwnedByHomebrew(distInfo),
             dependencies: deps,
-            lastSeen: Date()
+            lastSeen: Date(),
+            summary: distInfo.summary
         )
+    }
+
+    /// The folder an interpreter's packages may put files in. Usually the one
+    /// above its `bin`. Homebrew's Python keeps added packages outside its own
+    /// folder, in `<prefix>/lib/python3.x/site-packages`, so there it is the prefix.
+    private static func installRoot(of interpreter: PythonInterpreter, holding sitePackages: URL) -> URL {
+        let own = interpreter.executable
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        if interpreter.kind != .homebrew || isContained(sitePackages, in: own) { return own }
+        return sitePackages
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
     }
 
     /// Converts RECORD ownership entries into bounded file measurements. Relative
     /// `..` components are allowed only while they remain inside this interpreter's
     /// installation root (for example `../../../bin/tool`). Absolute paths and any
     /// escaping entry invalidate the whole measurement before filesystem access.
+    /// Links that lead out of the root are caught by the measurement itself.
     private func safeRecordRoots(
         _ recordPaths: [String],
         sitePackages: URL,
         interpreter: PythonInterpreter
     ) throws -> [SizeRoot]? {
         guard !recordPaths.isEmpty else { return nil }
-        let installRoot = interpreter.executable
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .standardizedFileURL
-        let resolvedInstallRoot = directoryAccess
-            .resolvingSymlinks(at: installRoot)
+        let installRoot = Self.installRoot(of: interpreter, holding: sitePackages)
             .standardizedFileURL
         var seen: Set<String> = []
         var roots: [SizeRoot] = []
@@ -184,12 +245,6 @@ public struct PipScanner: PackageScanner, Sendable {
                 .appendingPathComponent(recordPath, isDirectory: false)
                 .standardizedFileURL
             guard Self.isContained(candidate, in: installRoot) else { return nil }
-            let resolvedCandidate = directoryAccess
-                .resolvingSymlinks(at: candidate)
-                .standardizedFileURL
-            guard Self.isContained(resolvedCandidate, in: resolvedInstallRoot) else {
-                return nil
-            }
             if seen.insert(candidate.path).inserted {
                 roots.append(.file(candidate))
             }

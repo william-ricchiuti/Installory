@@ -81,6 +81,12 @@ public struct DistInfoParser: Sendable {
     /// Parses `METADATA`, `RECORD`, optional `INSTALLER`, and `REQUESTED`
     /// marker presence from `directory`.
     public func parse(directory: URL) throws -> DistInfo {
+        try parse(directory: directory, includingRecord: true)
+    }
+
+    /// Leaves out `RECORD`, the list of installed files, when it isn't wanted:
+    /// it is by far the slowest part to read.
+    func parse(directory: URL, includingRecord: Bool) throws -> DistInfo {
         let metadata = try parseMetadataOnly(directory: directory)
 
         return DistInfo(
@@ -91,7 +97,7 @@ public struct DistInfoParser: Sendable {
             author: metadata.author,
             license: metadata.license,
             description: metadata.description,
-            recordPaths: try parseRecordIfPresent(in: directory),
+            recordPaths: includingRecord ? try parseRecordIfPresent(in: directory) : [],
             installer: parseInstallerIfPresent(in: directory),
             requiresDist: metadata.requiresDist,
             requestedMarkerPresent: directoryAccess.fileExists(
@@ -119,6 +125,52 @@ public struct DistInfoParser: Sendable {
             requiresDist: metadata.requiresDist,
             requestedMarkerPresent: false
         )
+    }
+
+    /// Parses an older `.egg-info` entry, written by `setup.py install`. It is
+    /// either a folder holding `PKG-INFO` and `requires.txt`, or a single file
+    /// in the `PKG-INFO` format. There is no `RECORD`, so the installed files
+    /// aren't known.
+    public func parseEggInfo(at url: URL) throws -> DistInfo {
+        let isFolder = try directoryAccess.metadata(at: url).kind != .regularFile
+        let metadata = try parseMetadata(
+            at: isFolder ? url.appendingPathComponent("PKG-INFO") : url
+        )
+        let listed = isFolder
+            ? (try? string(contentsOf: url.appendingPathComponent("requires.txt"))).map(Self.eggRequirements) ?? []
+            : []
+        try Task.checkCancellation()
+
+        return DistInfo(
+            name: metadata.name,
+            version: metadata.version,
+            summary: metadata.headers["summary"],
+            homepage: metadata.headers["home-page"],
+            author: metadata.headers["author"],
+            license: metadata.headers["license"],
+            description: metadata.description,
+            recordPaths: [],
+            installer: parseInstallerIfPresent(in: url),
+            requiresDist: listed.isEmpty ? metadata.requiresDist : listed
+        )
+    }
+
+    /// Turns `requires.txt` into `Requires-Dist` form. Lines under `[name]` or
+    /// `[name:marker]` belong to the optional extra `name`; lines under
+    /// `[:marker]` are ordinary requirements.
+    private static func eggRequirements(_ text: String) -> [String] {
+        var extra = ""
+        var requirements: [String] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            if line.hasPrefix("["), line.hasSuffix("]") {
+                extra = String(line.dropFirst().dropLast().prefix { $0 != ":" })
+            } else {
+                requirements.append(extra.isEmpty ? line : "\(line) ; extra == \"\(extra)\"")
+            }
+        }
+        return requirements
     }
 
     /// Parses a `RECORD` CSV file and returns installed paths.
@@ -188,7 +240,7 @@ public struct DistInfoParser: Sendable {
         }
 
         let (headerText, body) = splitHeadersAndBody(text)
-        let headers = try parseHeaders(headerText)
+        let headers = parseHeaders(headerText)
         guard let name = headers["name"], !name.isEmpty else {
             throw Error.missingRequiredField("Name")
         }
@@ -196,8 +248,13 @@ public struct DistInfoParser: Sendable {
             throw Error.missingRequiredField("Version")
         }
 
-        let requiresDist = headerText
-            .split(whereSeparator: \.isNewline)
+        // A stray blank line (some licence texts have one) ends the headers too
+        // early. Requirements after it still count: missing one would make a
+        // package that is in use look unused.
+        let strayRequirements = body.hasPrefix("Requires-Dist:") || body.contains("\nRequires-Dist:")
+            ? body.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Requires-Dist:") }
+            : []
+        let requiresDist = (headerText.split(whereSeparator: \.isNewline) + strayRequirements)
             .compactMap { line -> String? in
                 let s = String(line)
                 let prefix = "requires-dist:"
@@ -219,15 +276,15 @@ public struct DistInfoParser: Sendable {
         )
     }
 
-    private func parseHeaders(_ text: String) throws -> [String: String] {
+    /// Reads the headers the way Python does: a line that is neither a header
+    /// nor a continuation is skipped, not treated as a broken package.
+    private func parseHeaders(_ text: String) -> [String: String] {
         var headers: [String: String] = [:]
         var currentKey: String?
 
         for rawLine in text.split(whereSeparator: \.isNewline).map(String.init) {
             if rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t") {
-                guard let key = currentKey else {
-                    throw Error.malformedMetadata(line: rawLine)
-                }
+                guard let key = currentKey else { continue }
                 let continuation = rawLine.trimmingCharacters(in: .whitespaces)
                 headers[key] = [headers[key], continuation]
                     .compactMap { $0 }
@@ -235,14 +292,15 @@ public struct DistInfoParser: Sendable {
                 continue
             }
 
-            guard let colonIndex = rawLine.firstIndex(of: ":") else {
-                throw Error.malformedMetadata(line: rawLine)
-            }
+            guard let colonIndex = rawLine.firstIndex(of: ":") else { continue }
 
             let key = String(rawLine[..<colonIndex]).lowercased()
             let valueStart = rawLine.index(after: colonIndex)
             let value = String(rawLine[valueStart...])
                 .trimmingCharacters(in: .whitespaces)
+            // Text of an unindented licence can look like a header ("Name: ...").
+            // The real name and version come first, so the first one wins.
+            if (key == "name" || key == "version"), headers[key] != nil { continue }
             headers[key] = value
             currentKey = key
         }
@@ -250,17 +308,30 @@ public struct DistInfoParser: Sendable {
         return headers
     }
 
+    /// Splits at the first blank line. Line endings may differ between the
+    /// headers and the body: uv writes LF headers above a README that keeps its
+    /// own CRLF endings.
     private func splitHeadersAndBody(_ text: String) -> (String, String) {
-        if let range = text.range(of: "\r\n\r\n") {
-            return (String(text[..<range.lowerBound]), String(text[range.upperBound...]))
-        }
-        if let range = text.range(of: "\n\n") {
-            return (String(text[..<range.lowerBound]), String(text[range.upperBound...]))
+        let bytes = text.utf8
+        var searchStart = bytes.startIndex
+        while let lineEnd = bytes[searchStart...].firstIndex(of: 0x0A) {
+            var next = bytes.index(after: lineEnd)
+            if next < bytes.endIndex, bytes[next] == 0x0D {
+                next = bytes.index(after: next)
+            }
+            if next < bytes.endIndex, bytes[next] == 0x0A {
+                return (
+                    String(decoding: bytes[..<lineEnd], as: UTF8.self),
+                    String(decoding: bytes[bytes.index(after: next)...], as: UTF8.self)
+                )
+            }
+            searchStart = bytes.index(after: lineEnd)
         }
         return (text, "")
     }
 
-    private func parseRecordIfPresent(in directory: URL) throws -> [String] {
+    /// The installed files, or none when the list is missing or unreadable.
+    func parseRecordIfPresent(in directory: URL) throws -> [String] {
         let url = directory.appendingPathComponent("RECORD")
         do {
             return try parseRecord(at: url)
@@ -307,10 +378,9 @@ public struct DistInfoParser: Sendable {
         guard Int64(data.count) <= Self.maximumMetadataBytes else {
             throw Error.metadataExceedsLimits(url)
         }
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw Error.invalidUTF8(url)
-        }
-        return text
+        // Older packages may hold a name in another encoding. Replacing the odd
+        // byte keeps the package; the fields used here are plain ASCII.
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func appendRecordPath(

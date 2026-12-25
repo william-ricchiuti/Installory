@@ -6,8 +6,13 @@ import Foundation
 /// `GeneratedScript`'s `skippedReadOnly` and `warnedDenylisted` fields are uninstall-specific
 /// and have no meaning in a reinstall context.
 public struct GeneratedReinstallScript: Sendable {
-    /// Complete shell script text, ready to paste into Terminal.
+    /// Complete shell script text, to read or save as a file. To paste it into Terminal,
+    /// use ``pasteableText``.
     public let scriptText: String
+
+    /// The script in a form that can be pasted straight into Terminal. Use this for
+    /// "Copy"; show and save `scriptText`.
+    public var pasteableText: String { shellPasteableText(for: scriptText) }
 
     public init(scriptText: String) {
         self.scriptText = scriptText
@@ -27,7 +32,9 @@ public struct GeneratedReinstallScript: Sendable {
 /// a common essential is harmless.
 ///
 /// Version fidelity per manager:
-/// - pip / npm / pipx / gem: pins the exact recorded version.
+/// - pip / npm / pipx / gem: pins the exact recorded version. Without one, a note.
+/// - npm rows from pnpm or Bun: `pnpm add -g` or `bun add -g`.
+/// - pip on a Homebrew or uv Python: emits guidance, because pip refuses to change those.
 /// - uv: emits manual-review guidance because snapshots do not retain full receipts.
 /// - cargo: preserves the recorded registry, git revision, or local path; registry
 ///   installs also pin the recorded version.
@@ -37,33 +44,87 @@ public struct GeneratedReinstallScript: Sendable {
 public struct ReinstallScriptGenerator: Sendable {
     public init() {}
 
-    public func generate(missing: [MissingPackage]) -> GeneratedReinstallScript {
-        var header: [String] = []
-        appendHeader(to: &header)
-        var out: [String] = []
-        appendManagerSections(missing: missing, to: &out)
-        return GeneratedReinstallScript(
-            scriptText: assembleSubshellScript(header: header, body: out)
-        )
+    /// - Parameter onAnotherMac: True when the list comes from a setup saved on another
+    ///   Mac (or before a big Python, Node or Ruby upgrade). The recorded folders don't
+    ///   exist here then, so pip, npm and gem lines use whichever `python3`, `npm` and
+    ///   `gem` Terminal finds.
+    public func generate(missing: [MissingPackage], onAnotherMac: Bool = false) -> GeneratedReinstallScript {
+        guard onAnotherMac else { return generate(missing: missing, moves: [:]) }
+        var seen: Set<String> = []
+        let portable = missing.compactMap { entry -> MissingPackage? in
+            // pnpm and Bun commands don't name a folder, so those rows stay as they are.
+            guard [.pip, .npm, .gem].contains(entry.manager),
+                  ManagerBinaryResolver.otherNodeManager(forQualifier: entry.package.qualifier) == nil
+            else { return entry }
+            let package = SnapshotPackage(
+                name: entry.package.name,
+                version: entry.package.version,
+                qualifier: nil,
+                isExplicit: entry.package.isExplicit
+            )
+            let result = MissingPackage(manager: entry.manager, package: package)
+            return seen.insert(result.id).inserted ? result : nil
+        }
+        return generate(missing: portable, moves: [:], note: [
+            "#",
+            "# This list may come from another Mac, so pip, npm and gem lines use the",
+            "# python3, npm and gem that Terminal finds on this one.",
+        ])
     }
 
     /// Generates a restore script for a set of packages that are about to be
     /// removed (or were just removed). Adapts live `Package` rows into the
     /// `MissingPackage` shape used by `generate(missing:)`, so the same fidelity
     /// rules apply. This is the "how to put it back" companion to a cleanup script.
-    public func generate(removing packages: [Package]) -> GeneratedReinstallScript {
-        let missing = packages.map { package in
-            MissingPackage(
+    ///
+    /// - Parameter cleanup: The cleanup script this one undoes. Needed to put back what
+    ///   that script moves to the Trash.
+    public func generate(
+        removing packages: [Package],
+        cleanup: GeneratedScript? = nil
+    ) -> GeneratedReinstallScript {
+        var moves: [String: [(from: String, to: String)]] = [:]
+        var missing: [MissingPackage] = []
+        for package in packages {
+            let name: String
+            switch package.manager {
+            case .npm: name = ScriptGenerator.npmGlobalName(for: package)
+            case .editorExtension: name = ScriptGenerator.editorExtensionID(for: package)
+            default: name = package.name
+            }
+            let entry = MissingPackage(
                 manager: package.manager,
                 package: SnapshotPackage(
-                    name: package.name,
+                    name: name,
                     version: package.version,
                     qualifier: package.qualifier,
                     isExplicit: package.isExplicit
                 )
             )
+            if let source = ScriptGenerator.trashSource(for: package),
+               let destination = cleanup?.trashDestinations[source] {
+                if moves[entry.id]?.contains(where: { $0.to == source }) == true { continue }
+                moves[entry.id, default: []].append((from: destination, to: source))
+                if moves[entry.id]!.count > 1 { continue }
+            }
+            missing.append(entry)
         }
-        return generate(missing: missing)
+        return generate(missing: missing, moves: moves)
+    }
+
+    private func generate(
+        missing: [MissingPackage],
+        moves: [String: [(from: String, to: String)]],
+        note: [String] = []
+    ) -> GeneratedReinstallScript {
+        var header: [String] = []
+        appendHeader(to: &header)
+        header.append(contentsOf: note)
+        var out: [String] = []
+        appendManagerSections(missing: missing, moves: moves, to: &out)
+        return GeneratedReinstallScript(
+            scriptText: assembleStepScript(header: header, body: out)
+        )
     }
 
     // MARK: - Header
@@ -83,13 +144,17 @@ public struct ReinstallScriptGenerator: Sendable {
         .agentCli, .editorExtension,
     ]
 
-    private func appendManagerSections(missing: [MissingPackage], to out: inout [String]) {
+    private func appendManagerSections(
+        missing: [MissingPackage],
+        moves: [String: [(from: String, to: String)]],
+        to out: inout [String]
+    ) {
         let handledSet = Set(Self.managerOrder)
 
         for manager in Self.managerOrder {
             let pkgs = missing.filter { $0.manager == manager }
             guard !pkgs.isEmpty else { continue }
-            appendSection(manager: manager, packages: pkgs, to: &out)
+            appendSection(manager: manager, packages: pkgs, moves: moves, to: &out)
         }
 
         let extra = Set(missing.map { $0.manager })
@@ -97,26 +162,48 @@ public struct ReinstallScriptGenerator: Sendable {
             .sorted { $0.rawValue < $1.rawValue }
         for manager in extra {
             let pkgs = missing.filter { $0.manager == manager }
-            appendSection(manager: manager, packages: pkgs, to: &out)
+            appendSection(manager: manager, packages: pkgs, moves: moves, to: &out)
         }
     }
 
-    private func appendSection(manager: PackageManager, packages: [MissingPackage], to out: inout [String]) {
+    private func appendSection(
+        manager: PackageManager,
+        packages: [MissingPackage],
+        moves: [String: [(from: String, to: String)]],
+        to out: inout [String]
+    ) {
+        func append(_ mp: MissingPackage, header: String) {
+            let group = shellGroupLabel(fromHeader: header)
+            guard let itemMoves = moves[mp.id] else {
+                appendInstallLine(for: mp, group: group, to: &out)
+                return
+            }
+            for move in itemMoves {
+                let original = shellArgument(move.to)
+                // Never move into or over something that is there again already.
+                out.append(contentsOf: shellStepLines(
+                    command: "[ ! -e \(original) ] && [ ! -L \(original) ] && mv \(move.from) \(original)",
+                    label: "\(group): \(mp.package.name)"
+                ))
+            }
+        }
         if manager.groupsByQualifier {
             let byQualifier = Dictionary(grouping: packages) { $0.package.qualifier ?? "" }
             for qualifier in byQualifier.keys.sorted() {
                 let pkgs = byQualifier[qualifier]!
                 out.append("")
-                out.append(qualifiedSectionHeader(for: manager, qualifier: qualifier))
-                for mp in pkgs { appendInstallLine(for: mp, to: &out) }
+                let header = qualifiedSectionHeader(for: manager, qualifier: qualifier)
+                out.append(header)
+                for mp in pkgs { append(mp, header: header) }
             }
         } else {
             out.append("")
-            out.append(sectionHeader(for: manager))
+            let header = sectionHeader(for: manager)
+            out.append(header)
             let orderedPackages = manager == .pipx || manager == .uv
                 ? packages.sorted(by: pipxPackageOrder)
                 : packages
-            for mp in orderedPackages { appendInstallLine(for: mp, to: &out) }
+            for mp in orderedPackages { append(mp, header: header) }
         }
     }
 
@@ -134,36 +221,73 @@ public struct ReinstallScriptGenerator: Sendable {
         }
     }
 
-    private func appendInstallLine(for mp: MissingPackage, to out: inout [String]) {
+    private func appendInstallLine(for mp: MissingPackage, group: String, to out: inout [String]) {
+        let label = "\(group): \(mp.package.name)"
+        /// A note for the reader of the script, plus a line that shows when it runs, so
+        /// something that can't be put back is never passed over in silence.
+        func appendManual(_ comment: String) {
+            out.append(comment)
+            out.append(shellNoticeLine(
+                "Not restored: \(mp.package.name) \(mp.package.version) (\(group)). The script has a note about it."
+            ))
+        }
+        func appendCommand(_ command: String) {
+            out.append(contentsOf: shellStepLines(command: command, label: label))
+        }
+        if mp.package.name.hasPrefix("-") {
+            appendManual("# \(shellCommentText(mp.package.name)): this name starts with \"-\", so a command would read it as an option.")
+            return
+        }
+        // `npm link` and hand-made packages have no version on record. The registry's package
+        // of that name may be somebody else's, so don't install it unasked.
+        let version = mp.package.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if [.pip, .npm, .pipx, .cargo, .gem].contains(mp.manager), version.isEmpty || version == "unknown" {
+            appendManual(
+                "# \(shellCommentText(mp.package.name)): no version was recorded, so it may have come from a "
+                    + "folder on this Mac and not from the public package list. Install it again by hand."
+            )
+            return
+        }
         switch mp.manager {
         case .mas:
-            out.append("# \(shellCommentText(mp.package.name)): reinstall from the Mac App Store (no CLI reinstall path)")
+            appendManual("# \(shellCommentText(mp.package.name)): reinstall from the Mac App Store (no CLI reinstall path)")
 
         case .brew:
             let cmd = "brew install \(shellArgument(mp.package.name))"
             out.append("# snapshot recorded \(shellCommentText(mp.package.version)); Homebrew installs the current version")
-            out.append(shellEchoLine(for: cmd))
-            out.append(cmd)
+            appendCommand(cmd)
 
         case .brewCask:
             let cmd = "brew install --cask \(shellArgument(mp.package.name))"
             out.append("# snapshot recorded \(shellCommentText(mp.package.version)); Homebrew installs the current version")
-            out.append(shellEchoLine(for: cmd))
-            out.append(cmd)
+            appendCommand(cmd)
 
         case .pip:
             let interpreter = mp.package.qualifier ?? "python3"
             let spec = "\(mp.package.name)==\(mp.package.version)"
+            if ScriptGenerator.isProtectedPython(mp.package.qualifier) {
+                appendManual(
+                    "# \(shellCommentText(spec)): Homebrew and uv stop pip from changing their own Python "
+                        + "(PEP 668). For a command-line tool, use pipx or uv instead. To force it: "
+                        + shellCommentText("\(shellArgument(interpreter)) -m pip install --break-system-packages \(shellArgument(spec))")
+                )
+                return
+            }
             let cmd = "\(shellArgument(interpreter)) -m pip install \(shellArgument(spec))"
-            out.append(shellEchoLine(for: cmd))
-            out.append(cmd)
+            appendCommand(cmd)
 
         case .npm:
             let spec = "\(mp.package.name)@\(mp.package.version)"
-            let npm = ManagerBinaryResolver.npm(forQualifier: mp.package.qualifier)
-            let cmd = "\(shellArgument(npm)) install -g \(shellArgument(spec))"
-            out.append(shellEchoLine(for: cmd))
-            out.append(cmd)
+            if let owner = ManagerBinaryResolver.otherNodeManager(forQualifier: mp.package.qualifier) {
+                appendCommand("\(owner.rawValue) add -g \(shellArgument(spec))")
+                return
+            }
+            let cmd = ManagerBinaryResolver.npmGlobalCommand(
+                "install",
+                target: spec,
+                qualifier: mp.package.qualifier
+            )
+            appendCommand(cmd)
 
         case .pipx:
             let spec = "\(mp.package.name)==\(mp.package.version)"
@@ -173,17 +297,14 @@ public struct ReinstallScriptGenerator: Sendable {
             )
             switch target {
             case .base:
-                appendCommand("pipx install \(shellArgument(spec))", to: &out)
+                appendCommand("pipx install \(shellArgument(spec))")
             case .suffixed(let suffix):
                 let suffixOption = shellArgument("--suffix=\(suffix)")
-                appendCommand(
-                    "pipx install \(shellArgument(spec)) \(suffixOption)",
-                    to: &out
-                )
+                appendCommand("pipx install \(shellArgument(spec)) \(suffixOption)")
             case .manualReview:
                 let recordedEnvironment = mp.package.qualifier
                     .map(shellCommentText) ?? "no recorded environment path"
-                out.append(
+                appendManual(
                     "# Manual review required: cannot safely derive pipx --suffix for "
                         + "\(shellCommentText(spec)) from \(recordedEnvironment); "
                         + "no install command generated."
@@ -193,18 +314,24 @@ public struct ReinstallScriptGenerator: Sendable {
         case .uv:
             let recordedEnvironment = mp.package.qualifier
                 .map(shellCommentText) ?? "no recorded environment path"
-            out.append(
+            appendManual(
                 "# Manual review required: uv tool \(shellCommentText(mp.package.name)) "
                     + "\(shellCommentText(mp.package.version)) was recorded at "
                     + "\(recordedEnvironment), but its full install receipt is not in the snapshot; "
                     + "no install command generated."
             )
+            out.append(
+                "#   If it came from PyPI, this puts it back: uv tool install "
+                    + shellCommentText(shellArgument("\(mp.package.name)==\(mp.package.version)"))
+            )
 
         case .cargo:
-            guard let source = CargoRestoreSource(recordedSource: mp.package.qualifier) else {
-                let recordedSource = mp.package.qualifier
+            // Older lists can still hold the sign-in from a private address.
+            let address = mp.package.qualifier.map(ExportText.withoutCredentials)
+            guard let source = CargoRestoreSource(recordedSource: address) else {
+                let recordedSource = address
                     .map(shellCommentText) ?? "no recorded source"
-                out.append(
+                appendManual(
                     "# Manual review required: cannot faithfully restore Cargo package "
                         + "\(shellCommentText(mp.package.name)) \(shellCommentText(mp.package.version)) "
                         + "from \(recordedSource); no install command generated."
@@ -215,8 +342,7 @@ public struct ReinstallScriptGenerator: Sendable {
                 source.installCommand(
                     packageName: mp.package.name,
                     version: mp.package.version
-                ),
-                to: &out
+                )
             )
 
         case .gem:
@@ -226,8 +352,7 @@ public struct ReinstallScriptGenerator: Sendable {
             if let installDir = gem.installDir {
                 cmd += " --install-dir \(shellArgument(installDir))"
             }
-            out.append(shellEchoLine(for: cmd))
-            out.append(cmd)
+            appendCommand(cmd)
 
         case .agentSkill:
             // Skills have no generic install path — they are copied from a source
@@ -235,7 +360,7 @@ public struct ReinstallScriptGenerator: Sendable {
             // the user must restore the skill manually.
             let recordedRoot = mp.package.qualifier
                 .map(shellCommentText) ?? "no recorded skills root"
-            out.append(
+            appendManual(
                 "# Manual review required: agent skill \(shellCommentText(mp.package.name)) "
                     + "was recorded at \(recordedRoot), but snapshots do not retain its source; "
                     + "reinstall by copying the skill directory back from your dotfiles or repo."
@@ -247,24 +372,23 @@ public struct ReinstallScriptGenerator: Sendable {
             // documented installation path for the specific tool.
             let recordedRoot = mp.package.qualifier
                 .map(shellCommentText) ?? "no recorded config root"
-            out.append(
+            appendManual(
                 "# Manual review required: agent CLI \(shellCommentText(mp.package.name)) "
                     + "was recorded at \(recordedRoot), but its installer is not in the snapshot; "
                     + "reinstall using the tool's documented install command."
             )
 
         case .editorExtension:
-            // Extensions are restored by publisher/name through the editor CLI.
-            let recordedRoot = mp.package.qualifier ?? ""
-            let editor: String
-            if recordedRoot.contains("/.cursor/") {
-                editor = "cursor"
-            } else {
-                editor = "code"
+            // Editors only accept the full publisher.name.
+            guard let editor = ScriptGenerator.editorCommand(for: mp.package.qualifier),
+                  mp.package.name.contains("."), !mp.package.name.hasPrefix("-") else {
+                appendManual(
+                    "# Manual review required: editor extension \(shellCommentText(mp.package.name)) was recorded "
+                        + "without its publisher or editor; search for it in the editor's Extensions list."
+                )
+                return
             }
-            let cmd = "\(editor) --install-extension \(shellArgument(mp.package.name))"
-            out.append(shellEchoLine(for: cmd))
-            out.append(cmd)
+            appendCommand("\(editor) --install-extension \(shellArgument(mp.package.name))")
         }
     }
 
@@ -283,11 +407,6 @@ public struct ReinstallScriptGenerator: Sendable {
         case .agentCli: return "# === Agent CLIs ==="
         case .editorExtension: return "# === Editor Extensions ==="
         }
-    }
-
-    private func appendCommand(_ command: String, to out: inout [String]) {
-        out.append(shellEchoLine(for: command))
-        out.append(command)
     }
 
     private func pipxPackageOrder(_ lhs: MissingPackage, _ rhs: MissingPackage) -> Bool {
@@ -326,6 +445,13 @@ private enum CargoRestoreSource {
             let index = String(recordedSource.dropFirst("registry+".count))
             guard Self.isValidURL(index) else { return nil }
             self = Self.isCratesIOIndex(index) ? .cratesIO : .registry(index: index)
+            return
+        }
+
+        // Newer cargo versions record sparse registries without the `registry+` in front.
+        if recordedSource.hasPrefix("sparse+") {
+            guard Self.isValidURL(recordedSource) else { return nil }
+            self = Self.isCratesIOIndex(recordedSource) ? .cratesIO : .registry(index: recordedSource)
             return
         }
 

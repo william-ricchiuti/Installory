@@ -51,6 +51,25 @@ public struct VersionChange: Sendable, Identifiable {
     }
 }
 
+/// Which packages a snapshot was taken of.
+public enum SnapshotScope: Sendable {
+    /// Everything that was installed.
+    case everything
+    /// Only the packages about to be removed.
+    case selection
+}
+
+extension SnapshotReason {
+    /// Snapshots taken before a removal record only the packages being removed.
+    /// The reason is stored with every snapshot, so this holds for old ones too.
+    public var scope: SnapshotScope {
+        switch self {
+        case .manual, .autoFirstScan: .everything
+        case .preCleanup, .preUninstall: .selection
+        }
+    }
+}
+
 /// Returns what changed between a snapshot and the live package inventory.
 ///
 /// Matching is on `(manager, qualifier, name)`, with version added for RubyGems
@@ -61,12 +80,22 @@ public struct VersionChange: Sendable, Identifiable {
 /// - **VersionChanged**: present in both but at different versions.
 ///   These are never also in `added` or `removed`.
 ///
+/// A snapshot of a selection says nothing about the rest of the Mac: every other
+/// package was already there, so `added` stays empty for one of those. `scope`
+/// defaults to what the snapshot's reason implies; pass `.everything` if a full
+/// inventory was recorded.
+///
 /// An empty `SnapshotChangeSet` is a normal outcome — nothing changed.
 /// Pure: no I/O, no clock access.
-public func snapshotChanges(from snapshot: Snapshot, to livePackages: [Package]) -> SnapshotChangeSet {
+public func snapshotChanges(
+    from snapshot: Snapshot,
+    to livePackages: [Package],
+    scope: SnapshotScope? = nil
+) -> SnapshotChangeSet {
+    let payload = snapshot.payload.addingExtensionPublishers(from: livePackages)
     var snapshotByIdentity: [SnapshotIdentity: SnapshotPackage] = [:]
     var snapshotManagerByIdentity: [SnapshotIdentity: PackageManager] = [:]
-    for (manager, packages) in snapshot.payload.managers {
+    for (manager, packages) in payload.managers {
         for pkg in packages {
             let identity = SnapshotIdentity(
                 manager: manager,
@@ -94,7 +123,8 @@ public func snapshotChanges(from snapshot: Snapshot, to livePackages: [Package])
     let liveKeys = Set(liveByIdentity.keys)
 
     // Added: in live but not in snapshot
-    let added = liveKeys.subtracting(snapshotKeys)
+    let recordedEverything = (scope ?? snapshot.reason.scope) == .everything
+    let added = (recordedEverything ? liveKeys.subtracting(snapshotKeys) : [])
         .compactMap { liveByIdentity[$0] }
         .sorted {
             snapshotIdentityPrecedes(
@@ -138,9 +168,9 @@ public func snapshotChanges(from snapshot: Snapshot, to livePackages: [Package])
                   snapPkg.version != livePkg.version
             else { return nil }
             return VersionChange(
-                name: identity.name,
+                name: livePkg.name,
                 manager: identity.manager,
-                qualifier: identity.qualifier,
+                qualifier: livePkg.qualifier,
                 oldVersion: snapPkg.version,
                 newVersion: livePkg.version
             )
@@ -198,7 +228,7 @@ public func snapshotDiff(snapshot: Snapshot, livePackages: [Package]) -> [Missin
     })
 
     var missing: [MissingPackage] = []
-    for (manager, packages) in snapshot.payload.managers {
+    for (manager, packages) in snapshot.payload.addingExtensionPublishers(from: livePackages).managers {
         for pkg in packages {
             let identity = SnapshotIdentity(
                 manager: manager,
@@ -228,6 +258,11 @@ public func snapshotDiff(snapshot: Snapshot, livePackages: [Package]) -> [Missin
 /// Most managers treat a version change as one installation changing in place.
 /// RubyGems is different: several versions can coexist in one qualifier, so its
 /// version participates in snapshot identity and produces add/remove changes.
+///
+/// Python names are compared the way pip does (`typing_extensions` and
+/// `typing-extensions` are one package; its metadata has used both spellings).
+/// Sign-in details in a recorded address are ignored, so a snapshot that still
+/// holds them matches a scan that no longer does.
 private struct SnapshotIdentity: Hashable {
     let manager: PackageManager
     let qualifier: String?
@@ -236,9 +271,80 @@ private struct SnapshotIdentity: Hashable {
 
     init(manager: PackageManager, qualifier: String?, name: String, version: String) {
         self.manager = manager
-        self.qualifier = qualifier
-        self.name = name
+        self.qualifier = qualifier.map(ExportText.withoutCredentials)
+        self.name = switch manager {
+        case .pip, .pipx, .uv: PackageIdentity.normalizedName(name, manager: manager)
+        default: name
+        }
         self.versionDiscriminator = manager == .gem ? version : nil
+    }
+}
+
+extension SnapshotPayload {
+    /// Gives editor extensions recorded without their publisher the full name
+    /// they are listed under now.
+    ///
+    /// Up to 1.6.1 an extension was recorded as `python`; since then it is
+    /// `ms-python.python`. Compared as they are, each one would look both removed
+    /// and added. A recorded name is paired with a live extension in the same
+    /// editor, and each live one is used once, so extensions of the same name from
+    /// two publishers stay two. The one with the recorded version goes first.
+    func addingExtensionPublishers(from livePackages: [Package]) -> SnapshotPayload {
+        guard let recorded = managers[.editorExtension],
+              recorded.contains(where: { !$0.name.contains(".") }) else { return self }
+
+        struct Key: Hashable {
+            let editor: String?
+            let name: String
+
+            init(_ qualifier: String?, _ name: some StringProtocol) {
+                editor = qualifier.map(Baseline.withoutAccountName)
+                self.name = name.lowercased()
+            }
+        }
+        let alreadyFull = Set(recorded.map { Key($0.qualifier, $0.name) })
+        var candidates: [Key: [Package]] = [:]
+        var liveWithoutPublisher: Set<Key> = []
+        for live in livePackages where live.manager == .editorExtension {
+            guard let dot = live.name.firstIndex(of: ".") else {
+                liveWithoutPublisher.insert(Key(live.qualifier, live.name))
+                continue
+            }
+            guard !alreadyFull.contains(Key(live.qualifier, live.name)) else { continue }
+            candidates[Key(live.qualifier, live.name[live.name.index(after: dot)...]), default: []].append(live)
+        }
+
+        let withoutPublisher = Dictionary(grouping: recorded.indices.filter { !recorded[$0].name.contains(".") }) {
+            Key(recorded[$0].qualifier, recorded[$0].name)
+        }
+        var fullNames: [Int: String] = [:]
+        for (key, indices) in withoutPublisher where !liveWithoutPublisher.contains(key) {
+            var unused = (candidates[key] ?? []).sorted { $0.name < $1.name }
+            var unpaired: [Int] = []
+            for index in indices {
+                if let match = unused.firstIndex(where: { $0.version == recorded[index].version }) {
+                    fullNames[index] = unused.remove(at: match).name
+                } else {
+                    unpaired.append(index)
+                }
+            }
+            unpaired.sort {
+                recorded[$0].version.compare(recorded[$1].version, options: .numeric) == .orderedDescending
+            }
+            for (index, live) in zip(unpaired, unused) { fullNames[index] = live.name }
+        }
+
+        var updated = managers
+        updated[.editorExtension] = recorded.enumerated().map { index, package in
+            guard let name = fullNames[index] else { return package }
+            return SnapshotPackage(
+                name: name,
+                version: package.version,
+                qualifier: package.qualifier,
+                isExplicit: package.isExplicit
+            )
+        }
+        return SnapshotPayload(managers: updated)
     }
 }
 

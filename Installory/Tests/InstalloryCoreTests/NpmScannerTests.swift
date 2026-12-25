@@ -67,13 +67,30 @@ struct NpmScannerTests {
         }
     }
 
-    @Test("dependencies come from 'dependencies' key only, not devDependencies or peerDependencies")
-    func dependenciesFromDependenciesKeyOnly() async throws {
+    // Peers used to be ignored, so a global that another global looks up beside
+    // itself was shown as unused.
+    @Test("dependencies cover regular, optional and required peers, not dev or optional peers")
+    func dependenciesCoverRuntimeKeys() async throws {
+        let modules = URL(fileURLWithPath: "/opt/homebrew/lib/node_modules")
+        let peers = InMemoryDirectoryAccessProvider.make { builder in
+            builder.addFile(
+                at: modules.appendingPathComponent("ts-node/package.json"),
+                data: Data(#"""
+                {"name":"ts-node","version":"10.9.2",
+                 "dependencies":{"diff":"^4"},"optionalDependencies":{"fsevents":"^2"},
+                 "peerDependencies":{"typescript":">=2.7","@swc/core":">=1.2"},
+                 "peerDependenciesMeta":{"@swc/core":{"optional":true}},
+                 "devDependencies":{"mocha":"1"}}
+                """#.utf8)
+            )
+        }
+        let tsNode = try #require(try await makeScanner(provider: peers).scan().first)
+        #expect(tsNode.dependencies == ["diff", "fsevents", "typescript"])
+
         let provider = try buildProvider()
         let packages = try await makeScanner(provider: provider).scan()
 
-        // typescript fixture has devDependencies {mocha, eslint} and peerDependencies {typescript};
-        // only the "dependencies" key {tslib} should contribute.
+        // The typescript fixture's devDependencies never count.
         let typescript = try #require(packages.first { $0.name == "typescript" })
         #expect(typescript.dependencies == ["tslib"])
     }

@@ -1,5 +1,62 @@
 # Installory releases
 
+## DRAFT, not released: 1.6.2
+
+Status: **not released.** `project.yml` and `App/Info.plist` still say 1.6.1
+(13), and the App Store has 1.6.1. This section collects the text for the next
+version. It was checked against the merged code on 2026-12-25; check it again if
+that code changes before the release.
+
+### What's New (draft, for App Store Connect)
+
+The App Store limit is 4,000 characters.
+
+---
+
+This update makes cleanup advice more careful and fixes mistakes in 1.6.1.
+
+• The green label now says "Probably fine to remove", because only you know what you still use. Version managers, apps installed with Homebrew, packages in a project's own Python environment and tools your AI settings start no longer get it.
+• Cleanup scripts now list the steps that failed. In 1.6.1 a script could say "Done" after an error.
+• Removing a Homebrew package no longer makes Homebrew remove others with it.
+• Copied scripts can now be pasted into Terminal. Restore scripts keep going after an error.
+• Finds pipx tools in their usual Mac folder, and npm packages from more Node version managers.
+• AI Setup shows servers from Gemini CLI and Windsurf, finds more risky permissions and keys, and raises fewer false alarms.
+• Install History keeps only the install command, and remembers what it found after your AI tools delete old sessions.
+• Save your setup to a file and compare it with another Mac.
+• Text is easier to read in light mode, and more buttons have VoiceOver labels.
+
+If you ran a cleanup script from 1.6.1, scan again to see what is really gone.
+
+---
+
+### Listing changes for 1.6.2
+
+The description can only change together with a new version. Old and new text
+are in [docs/app-store-listing.md](docs/app-store-listing.md), section "Changes
+for 1.6.2". In short: "safe to remove" becomes "probably fine to remove",
+"plain-English description" becomes "short description", and Gemini CLI and
+Windsurf join the list of MCP servers.
+
+### Checklist for 1.6.2
+
+1. Merge the fixes with green CI. This is the first run of the new CI steps (the
+   self-test on macOS, the locked GRDB check, the project file check), so expect
+   to look at them.
+2. Reread the What's New text above. Remove any line that didn't make it.
+3. Pick the version and build number (build 13 is used), change them in
+   `project.yml` and `App/Info.plist`, and run `./scripts/regenerate-xcode.sh`.
+4. In a signed build with a real home folder: run a cleanup script and its restore
+   script on a package you don't need, once with a step that fails, and check that
+   the failure is listed.
+5. Check that the verdict wording is the same in the list, the detail page, Home,
+   the copied prompts and VoiceOver.
+6. Retake the App Store screenshots with sample data. The current ones show the
+   old "safe" wording and an example Python package marked safe.
+7. Paste the new description and What's New, then follow the release checklist
+   used for 1.6.0 and 1.6.1 below.
+8. After it is live: update the website, tag the commit, publish the GitHub
+   release, and move this section under "Shipped".
+
 ## Shipped: 1.6.1 (build 13, 2026-11-24)
 
 Status: the nine fix PRs from the November 2026 review are merged to `main`
@@ -11,10 +68,14 @@ Listing changes for this version are in
 [docs/app-store-listing.md](docs/app-store-listing.md): the description drops
 the "AGENTS.md files Claude Code won't read" line and says up to 4 characters
 of a key are shown; the keyword `developer` becomes `secrets`. The website
-already matches: checked on 2026-12-20, installory.app no longer says "never
-the value" or mentions AGENTS.md files Claude Code won't read, and its support
-and privacy pages say at most the first four characters of a key are shown.
-The privacy page is still labelled "for Installory 1.6.0".
+was checked again on 2026-12-25. Its text about masked keys matches 1.6.1. The
+home page FAQ, support page and privacy policy still say Installory looks inside
+`~/Documents`, which 1.6.1 stopped doing, and the privacy policy doesn't list
+`~/.codex/archived_sessions/`, which Install History reads.
+
+Known mistake in the text below: "if one step fails, the rest still run and the
+script lists what failed" was not true in 1.6.1. The rest ran, but the failure
+usually wasn't listed.
 
 ### What's New (paste into App Store Connect)
 
@@ -43,8 +104,7 @@ the Mac App Store from 2026-10-09 until 1.6.1 replaced it on 2026-11-24. The sig
 was done on 2026-10-07 before submission.
 
 Website: installory.app was rebuilt for 1.6 and deployed on 2026-10-07
-(installory-website PR #2). Its copy already describes 1.6, so no website
-change is needed at release unless the app's wording changes.
+(installory-website PR #2).
 
 Do not upload a local unsigned or ad-hoc QA archive. Create a fresh distribution
 archive from the merged, clean `main` branch.
@@ -142,8 +202,9 @@ the app without granting filesystem access.
     release mode.
 
 After release, tag the shipped commit, publish the same notes in the GitHub
-release, and move this section under "Shipped". The website already describes
-1.6. Change it only through the website repository's own reviewed deploy.
+release, and move this section under "Shipped". Then reread the website's FAQ,
+support and privacy pages against the What's New text, and change them through
+the website repository's own reviewed deploy.
 The homepage paraphrases app text (checkup rows, AI Setup findings, the copied
 prompt, cleanup script format) and the privacy policy lists every file the app
 reads, so update the website whenever those change in the app.

@@ -49,10 +49,14 @@ public struct DescriptionStore: Sendable {
         for key in lookupKeys(manager: manager, name: name) {
             if let text = descriptions[key] { return text }
         }
-        if manager == .agentCli {
+        switch manager {
+        case .agentCli:
             return Self.knownAgentCliDescriptions[name.lowercased()]
+        case .cargo:
+            return Self.homebrewName(forCrate: name).flatMap { descriptions["brew:\($0)"] }
+        default:
+            return nil
         }
-        return nil
     }
 
     /// Returns the corpus description when available, otherwise a per-manager
@@ -65,10 +69,13 @@ public struct DescriptionStore: Sendable {
 
     /// Resolves the best description for a concrete package row, or nil.
     ///
-    /// Order: the scanner-supplied ``Package/summary`` for agent skills and
-    /// editor extensions (their own manifests describe them better than a
-    /// name-keyed corpus can), then the corpus / built-in lookup by
-    /// `(manager, name)`, then the summary for any other manager.
+    /// Order: the scanner-supplied ``Package/summary`` for agent skills, editor
+    /// extensions, npm and Python packages, then the corpus / built-in lookup
+    /// by `(manager, name)`, then the summary for any other manager.
+    ///
+    /// The corpus holds the registry's text for a *name*. The text installed
+    /// with the package says the same for a public package, and the right thing
+    /// for a private one that happens to share its name.
     public func description(for package: Package) -> String? {
         let summary = package.summary.flatMap { text -> String? in
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,6 +84,9 @@ public struct DescriptionStore: Sendable {
         switch package.manager {
         case .agentSkill, .editorExtension:
             if let summary { return summary }
+        case .npm, .pip, .pipx, .uv:
+            if let own = summary.flatMap(Self.usableManifestText) { return own }
+            return description(for: package.manager, name: package.name)
         default:
             break
         }
@@ -89,6 +99,58 @@ public struct DescriptionStore: Sendable {
     public func descriptionOrFallback(for package: Package) -> String {
         description(for: package) ?? Self.fallback(for: package.manager)
     }
+
+    /// Package manifests are written by anyone, so their text gets the same
+    /// treatment as the corpus: one line, at most 200 characters, and nothing
+    /// at all when it is markup, a link or a template's placeholder.
+    static func usableManifestText(_ text: String) -> String? {
+        let line = text
+            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+            .joined(separator: " ")
+        let words = line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!"))
+        let isMarkup = ["![", "](", "<img", "<a ", "<p>", "<p ", "<div", "<h1", "<br", "<center"]
+            .contains { line.contains($0) }
+        let isLinkOnly = line.contains("://") && !line.contains(" ")
+        guard words.count > 2, !isMarkup, !isLinkOnly, !placeholderTexts.contains(words) else { return nil }
+        guard line.count > 200 else { return line }
+        let cut = line.prefix(200)
+        let end = cut.lastIndex(of: " ") ?? cut.endIndex
+        return cut[..<end].trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-")) + "\u{2026}"
+    }
+
+    private static let placeholderTexts: Set<String> = [
+        "unknown", "todo", "fixme", "tbd", "n/a", "none", "test", "description",
+        "add your description here", "your description here", "a short description",
+        "my package", "a small example package",
+    ]
+
+    /// The Homebrew formula for a crate, when they are the same program.
+    ///
+    /// The corpus has no Cargo entries, but Homebrew describes most tools people
+    /// install with `cargo install`. Only names known to match are looked up: a
+    /// crate and a formula can share a name and be unrelated.
+    private static func homebrewName(forCrate name: String) -> String? {
+        if name.hasPrefix("cargo-") { return name }
+        return homebrewNamesByCrate[name]
+    }
+
+    private static let homebrewNamesByCrate: [String: String] = {
+        let sameName = [
+            "ast-grep", "atuin", "bandwhich", "bat", "bottom", "broot", "difftastic", "dua-cli",
+            "eza", "git-delta", "gitui", "hexyl", "hyperfine", "just", "lsd", "mdbook", "mise",
+            "ouch", "procs", "ripgrep", "rustscan", "sccache", "sd", "starship", "tealdeer",
+            "tokei", "trunk", "typos-cli", "uv", "wasm-pack", "xh", "zellij", "zoxide",
+        ]
+        var names = Dictionary(uniqueKeysWithValues: sameName.map { ($0, $0) })
+        names["du-dust"] = "dust"
+        names["fd-find"] = "fd"
+        names["jj-cli"] = "jj"
+        names["nu"] = "nushell"
+        names["typst-cli"] = "typst"
+        names["watchexec-cli"] = "watchexec"
+        names["yazi-fm"] = "yazi"
+        return names
+    }()
 
     /// Corpus-independent descriptions for agent CLIs Installory recognizes.
     /// Keyed by the canonical CLI name `AgentCliScanner` assigns.

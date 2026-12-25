@@ -22,4 +22,11 @@ if [ ! -f project.yml ]; then
 fi
 
 xcodegen generate
+
+# The generated project has no lock file of its own, so Xcode would take the
+# newest GRDB 7.10.x. Give it the version the Core package is tested with.
+lock_dir="Installory.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
+mkdir -p "$lock_dir"
+cp Installory/Package.resolved "$lock_dir/Package.resolved"
+
 echo "✓ Installory.xcodeproj regenerated"

@@ -14,13 +14,18 @@ struct MCPServerCollector {
 
     func collect(
         reader: inout AgentConfigFileReader,
-        codexConfig: (url: URL, root: [String: TOMLValue])?
+        codexConfig: (url: URL, root: [String: TOMLValue])?,
+        settingsSecrets: inout [SettingsSecret]
     ) -> [MCPServerEntry] {
         var entries: [MCPServerEntry] = []
 
         // Claude Code: ~/.claude.json (user + local scopes).
         let claudeState = homeDirectory.appendingPathComponent(".claude.json")
         var disabledProjectJSON: [String: Set<String>] = [:]
+        // A server listed as disabled in any settings file is off.
+        let disabledEverywhere = disabledMcpJSONServers(
+            in: homeDirectory.appendingPathComponent(".claude/settings.json"), reader: &reader
+        )
         if let object = reader.readJSONObject(claudeState, maximumBytes: limits.maximumClaudeStateBytes) {
             let plucked = Self.pluckClaudeState(object)
             entries += servers(
@@ -32,6 +37,7 @@ struct MCPServerCollector {
             for project in plucked.projects.sorted(by: { $0.path < $1.path }) {
                 let projectURL = URL(fileURLWithPath: project.path)
                 disabledProjectJSON[projectURL.standardizedFileURL.path] = project.disabledMcpJSONServers
+                    .union(project.disabledServers)
                 entries += servers(
                     from: project.servers,
                     client: .claudeCode,
@@ -46,30 +52,39 @@ struct MCPServerCollector {
         let desktop = homeDirectory.appendingPathComponent(
             "Library/Application Support/Claude/claude_desktop_config.json"
         )
-        entries += jsonServers(at: desktop, key: "mcpServers", client: .claudeDesktop, scope: .user, reader: &reader)
+        entries += jsonServers(at: desktop, key: "mcpServers", client: .claudeDesktop, scope: .user, reader: &reader, settingsSecrets: &settingsSecrets)
 
         // Cursor.
         entries += jsonServers(
             at: homeDirectory.appendingPathComponent(".cursor/mcp.json"),
-            key: "mcpServers", client: .cursor, scope: .user, reader: &reader
+            key: "mcpServers", client: .cursor, scope: .user, reader: &reader, settingsSecrets: &settingsSecrets
         )
 
         // VS Code.
         entries += jsonServers(
             at: homeDirectory.appendingPathComponent("Library/Application Support/Code/User/mcp.json"),
-            key: "servers", client: .vscode, scope: .user, reader: &reader
+            key: "servers", client: .vscode, scope: .user, reader: &reader, settingsSecrets: &settingsSecrets
+        )
+
+        // Gemini CLI and Windsurf.
+        entries += jsonServers(
+            at: homeDirectory.appendingPathComponent(".gemini/settings.json"),
+            key: "mcpServers", client: .gemini, scope: .user, reader: &reader, settingsSecrets: &settingsSecrets
+        )
+        entries += jsonServers(
+            at: homeDirectory.appendingPathComponent(".codeium/windsurf/mcp_config.json"),
+            key: "mcpServers", client: .windsurf, scope: .user, reader: &reader, settingsSecrets: &settingsSecrets
         )
 
         // Codex.
-        if let codexConfig, let table = codexConfig.root["mcp_servers"]?.tableValue {
-            let object = Self.jsonObject(from: table)
-            entries += servers(from: object, client: .codex, scope: .user, file: codexConfig.url)
+        if let codexConfig {
+            entries += codexServers(codexConfig, scope: .user, settingsSecrets: &settingsSecrets)
         }
 
         // opencode (user).
         for name in ["opencode.json", "opencode.jsonc"] {
             let url = homeDirectory.appendingPathComponent(".config/opencode/\(name)")
-            entries += jsonServers(at: url, key: "mcp", client: .opencode, scope: .user, reader: &reader)
+            entries += jsonServers(at: url, key: "mcp", client: .opencode, scope: .user, reader: &reader, settingsSecrets: &settingsSecrets)
         }
 
         // Project-level files.
@@ -78,21 +93,40 @@ struct MCPServerCollector {
             let scope = AgentConfigScope.project(standardized)
             entries += jsonServers(
                 at: standardized.appendingPathComponent(".mcp.json"),
-                key: "mcpServers", client: .claudeCode, scope: scope, reader: &reader,
-                disabledNames: disabledProjectJSON[standardized.path] ?? []
+                key: "mcpServers", client: .claudeCode, scope: scope, reader: &reader, settingsSecrets: &settingsSecrets,
+                disabledNames: disabledEverywhere
+                    .union(disabledProjectJSON[standardized.path] ?? [])
+                    .union(disabledMcpJSONServers(
+                        in: standardized.appendingPathComponent(".claude/settings.json"), reader: &reader
+                    ))
+                    .union(disabledMcpJSONServers(
+                        in: standardized.appendingPathComponent(".claude/settings.local.json"), reader: &reader
+                    ))
             )
             entries += jsonServers(
                 at: standardized.appendingPathComponent(".cursor/mcp.json"),
-                key: "mcpServers", client: .cursor, scope: scope, reader: &reader
+                key: "mcpServers", client: .cursor, scope: scope, reader: &reader, settingsSecrets: &settingsSecrets
             )
             entries += jsonServers(
                 at: standardized.appendingPathComponent(".vscode/mcp.json"),
-                key: "servers", client: .vscode, scope: scope, reader: &reader
+                key: "servers", client: .vscode, scope: scope, reader: &reader, settingsSecrets: &settingsSecrets
             )
+            // In the home folder this is the user file read above.
+            if standardized != homeDirectory.standardizedFileURL {
+                entries += jsonServers(
+                    at: standardized.appendingPathComponent(".gemini/settings.json"),
+                    key: "mcpServers", client: .gemini, scope: scope, reader: &reader, settingsSecrets: &settingsSecrets
+                )
+            }
+            let codexURL = standardized.appendingPathComponent(".codex/config.toml")
+            if standardized != homeDirectory.standardizedFileURL,
+               let root = reader.readTOML(codexURL, maximumBytes: limits.maximumConfigBytes) {
+                entries += codexServers((codexURL, root), scope: scope, settingsSecrets: &settingsSecrets)
+            }
             for name in ["opencode.json", "opencode.jsonc"] {
                 entries += jsonServers(
                     at: standardized.appendingPathComponent(name),
-                    key: "mcp", client: .opencode, scope: scope, reader: &reader
+                    key: "mcp", client: .opencode, scope: scope, reader: &reader, settingsSecrets: &settingsSecrets
                 )
             }
         }
@@ -133,15 +167,38 @@ struct MCPServerCollector {
 
     // MARK: - Generic parsing
 
+    private func codexServers(
+        _ config: (url: URL, root: [String: TOMLValue]),
+        scope: AgentConfigScope,
+        settingsSecrets: inout [SettingsSecret]
+    ) -> [MCPServerEntry] {
+        let object = Self.jsonObject(from: config.root)
+        settingsSecrets += SettingsSecretFinder.find(in: object, file: config.url, skipping: ["mcp_servers"])
+        return servers(
+            from: object["mcp_servers"] as? [String: Any] ?? [:],
+            client: .codex, scope: scope, file: config.url
+        )
+    }
+
+    /// `disabledMcpjsonServers` from one Claude Code settings file. "A
+    /// disabledMcpjsonServers entry in any settings file still rejects the
+    /// server" (code.claude.com/docs/en/mcp, checked 2026-12-25).
+    private func disabledMcpJSONServers(in url: URL, reader: inout AgentConfigFileReader) -> Set<String> {
+        let object = reader.readJSONObject(url, maximumBytes: limits.maximumConfigBytes) ?? [:]
+        return Set(AgentConfigJSON.stringArray(object["disabledMcpjsonServers"]))
+    }
+
     private func jsonServers(
         at url: URL,
         key: String,
         client: AIClient,
         scope: AgentConfigScope,
         reader: inout AgentConfigFileReader,
+        settingsSecrets: inout [SettingsSecret],
         disabledNames: Set<String> = []
     ) -> [MCPServerEntry] {
         guard let object = reader.readJSONObject(url, maximumBytes: limits.maximumConfigBytes) else { return [] }
+        settingsSecrets += SettingsSecretFinder.find(in: object, file: url, skipping: [key])
         var servers = object[key] as? [String: Any] ?? [:]
         if client == .opencode {
             servers = Self.opencodeServers(in: servers)
@@ -223,6 +280,10 @@ struct MCPServerCollector {
         let maskedHeaders = AgentConfigJSON.stringPairs(headerSource).map {
             AgentConfigSecretMasker.maskedPair(key: $0.0, value: $0.1)
         }
+        // Sign-in settings such as `oauth.client_secret` can hold a key too.
+        let otherSecrets = SettingsSecretFinder.find(in: definition, file: file, skipping: [
+            "command", "args", "env", "environment", "url", "serverUrl", "httpUrl", "headers", "http_headers",
+        ]).map(\.value)
         let maskedArgs = AgentConfigSecretMasker.maskArguments(args)
 
         var enabled = true
@@ -238,18 +299,21 @@ struct MCPServerCollector {
             command: command.map { maskCommand($0) },
             args: maskedArgs.args,
             maskedEnv: maskedEnv,
-            maskedHeaders: maskedHeaders,
+            maskedHeaders: maskedHeaders + otherSecrets,
             urlHost: urlString.flatMap(AgentConfigSecretMasker.host(of:)),
             configFile: file,
             enabled: enabled,
             hasInlineSecret: maskedArgs.foundSecret
-                || urlString.map(AgentConfigSecretMasker.urlContainsSecret) == true
+                || command.map(AgentConfigSecretMasker.commandContainsSecret) == true
+                || urlString.map(AgentConfigSecretMasker.urlContainsSecret) == true,
+            workingDirectory: AgentConfigJSON.string(definition["cwd"]),
+            remoteAddress: transport == .remote ? urlString : nil
         )
     }
 
     /// A `command` string can occasionally hold a whole command line.
     private static func maskCommand(_ command: String) -> String {
-        guard command.contains(" ") else { return command }
+        guard command.contains(" ") || AgentConfigSecretMasker.commandContainsSecret(command) else { return command }
         return AgentConfigSecretMasker.redactCommand(command, maximumLength: 512)
     }
 

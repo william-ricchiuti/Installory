@@ -24,6 +24,17 @@ final class ReleaseResourceTests: XCTestCase {
         XCTAssertTrue(notice.contains("https://github.com/groue/GRDB.swift"))
     }
 
+    func testBundledThirdPartyNoticeCreditsHomebrew() throws {
+        let noticeURL = try XCTUnwrap(
+            Bundle.main.url(forResource: "ThirdPartyNotices", withExtension: "txt"),
+            "ThirdPartyNotices.txt must ship in the application bundle"
+        )
+        let notice = try String(contentsOf: noticeURL, encoding: .utf8)
+
+        XCTAssertTrue(notice.contains("2009-present, Homebrew contributors"))
+        XCTAssertTrue(notice.contains("2013-present, Homebrew contributors"))
+    }
+
     func testExportComplianceFlagDeclaresNoNonExemptEncryption() {
         XCTAssertEqual(
             Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool,

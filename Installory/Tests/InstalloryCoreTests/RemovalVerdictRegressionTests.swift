@@ -153,12 +153,14 @@ struct RemovalVerdictRegressionTests {
         #expect(verdict(of: pipx, in: [pipx, app]) == .caution)
     }
 
-    @Test("a runtime that hosts nothing keeps its normal verdict")
-    func emptyHostStaysSafe() {
+    @Test("a version manager is never safe, even when Installory found nothing it runs")
+    func emptyHostIsStillCaution() {
+        // The scanners don't read every folder these use, and home access may be
+        // missing, so "found nothing" doesn't mean "hosts nothing".
         let uv = brew("uv")
         let pyenv = brew("pyenv")
-        #expect(verdict(of: uv, in: [uv, pyenv]) == .safe)
-        #expect(verdict(of: pyenv, in: [uv, pyenv]) == .safe)
+        #expect(verdict(of: uv, in: [uv, pyenv]) == .caution)
+        #expect(verdict(of: pyenv, in: [uv, pyenv]) == .caution)
     }
 
     @Test("npm globals in another Homebrew prefix don't pin this prefix's node")

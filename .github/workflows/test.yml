@@ -5,22 +5,65 @@ on:
     branches: [main]
   pull_request:
 
+# The jobs only read the code.
+permissions:
+  contents: read
+
+# A newer push replaces a pull request's older run. Runs on main always
+# finish, so every merge is fully tested.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  tools:
+    name: Scripts and descriptions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the description tool
+        run: python3 -m unittest discover -s scripts/generate-descriptions/tests -p 'test_*.py'
+
+      # The app ignores a descriptions file it can't read, so a broken one
+      # would ship as "no descriptions" without any error.
+      - name: Check the bundled descriptions
+        working-directory: scripts/generate-descriptions
+        run: |
+          python3 - <<'PY'
+          import generate
+          corpus = generate.load_corpus(generate.OUTPUT)
+          generate.validate_corpus(corpus, enforce_production_floors=True)
+          for key in ("brew:git", "brewCask:visual-studio-code", "pip:requests", "npm:typescript"):
+              assert corpus["descriptions"].get(key), f"no description for {key}"
+          print(corpus["counts"])
+          PY
+
+      - name: Test the invariant check
+        run: ./scripts/check-invariants-selftest.sh
+
   test:
     name: InstalloryCore
     # Package.swift declares swift-tools-version 6.1, which needs Xcode 16.3+.
     # The macOS 15 image supplies a compatible Xcode toolchain.
     runs-on: macos-15
+    timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check product invariants
         run: ./scripts/check-invariants.sh
+
+      # Also runs on Linux above; here with macOS's own bash, awk and sed.
+      - name: Test the invariant check
+        run: ./scripts/check-invariants-selftest.sh
 
       - name: Show toolchain
         run: swift --version
@@ -49,12 +92,15 @@ jobs:
   app:
     name: InstalloryApp
     runs-on: macos-15
+    timeout-minutes: 60
     env:
       XCODEGEN_VERSION: "2.45.4"
       XCODEGEN_SHA256: "090ec29491aad50aec10631bf6e62253fed733c50f3aab0f5ffc86bc170bdbef"
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Show Xcode toolchain
         run: xcodebuild -version
@@ -72,6 +118,11 @@ jobs:
 
       - name: Regenerate Xcode project
         run: ./scripts/regenerate-xcode.sh
+
+      # XcodeGen rewrites these two from project.yml; the committed copies
+      # must already match.
+      - name: Check that project.yml matches the committed files
+        run: git diff --exit-code -- App/Info.plist App/Installory.entitlements
 
       - name: Verify generated product invariants
         run: ./scripts/check-invariants.sh
@@ -101,6 +152,8 @@ jobs:
             exit 1
           fi
 
+      # Without the test-coverage code Xcode otherwise adds here. That code writes
+      # files, and the check below looks at what the app itself can do.
       - name: Build app (Release)
         run: >-
           xcodebuild
@@ -111,6 +164,8 @@ jobs:
           -derivedDataPath "$RUNNER_TEMP/DerivedData"
           CODE_SIGNING_ALLOWED=NO
           CODE_SIGNING_REQUIRED=NO
+          CLANG_ENABLE_CODE_COVERAGE=NO
+          CLANG_COVERAGE_MAPPING=NO
           build
 
       # What the compiled app imports, links and embeds: no subprocess,
@@ -118,3 +173,13 @@ jobs:
       # addresses only.
       - name: Check the built app's invariants
         run: ./scripts/check-invariants.sh --binary "$RUNNER_TEMP/DerivedData/Build/Products/Release/Installory.app"
+
+      # regenerate-xcode.sh hands Xcode the Core package's lock file. Fail if
+      # Xcode picked another GRDB than the one the Core tests ran with.
+      - name: Check that the app uses the locked GRDB
+        run: |
+          expected=$(grep -Eo '"revision" *: *"[0-9a-f]+"' Installory/Package.resolved | tr -d ' ')
+          used=$(grep -Eo '"revision" *: *"[0-9a-f]+"' Installory.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved | tr -d ' ')
+          echo "locked: $expected"
+          echo "used:   $used"
+          [ "$expected" = "$used" ]

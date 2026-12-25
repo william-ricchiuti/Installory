@@ -94,10 +94,15 @@ struct SidebarView: View {
                 }
             }
 
+            // The number counts tools under two package managers. The row also
+            // shows for one package in several places, which has no number.
             let duplicateCount = coordinator.duplicateGroups.count
-            if duplicateCount > 0 {
+            if duplicateCount > 0 || !coordinator.multiLocationGroups.isEmpty {
                 NavigationLink(value: SidebarSelection.duplicates) {
-                    Label("Duplicates (\(duplicateCount))", systemImage: "doc.on.doc")
+                    Label(
+                        duplicateCount > 0 ? "Duplicates (\(duplicateCount))" : "Duplicates",
+                        systemImage: "doc.on.doc"
+                    )
                 }
             }
 
@@ -144,9 +149,14 @@ struct SidebarView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(URL(fileURLWithPath: path).lastPathComponent)
                             .lineLimit(1)
-                        Text("Access lost — directory moved or revoked")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
+                            Text("Access lost — directory moved or revoked")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption)
                     }
                     Spacer(minLength: 0)
                     Button("Re-grant") {
@@ -157,6 +167,7 @@ struct SidebarView: View {
                     .help("Re-open the access panel for \(path)")
                 }
                 .selectionDisabled()
+                .contextMenu { removeAccessButton(path: path) }
             }
 
             // Active grants
@@ -164,7 +175,7 @@ struct SidebarView: View {
             if granted.isEmpty && stalePaths.isEmpty {
                 Text("No directories granted")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .selectionDisabled()
             } else {
                 ForEach(granted) { dir in
@@ -177,9 +188,18 @@ struct SidebarView: View {
                             .foregroundStyle(.secondary)
                     }
                     .selectionDisabled()
+                    .help("\(dir.path)\nControl-click to remove access.")
+                    .contextMenu { removeAccessButton(path: dir.path) }
                 }
             }
         }
+    }
+
+    private func removeAccessButton(path: String) -> some View {
+        Button("Remove Access", systemImage: "minus.circle", role: .destructive) {
+            coordinator.removeFolderAccess(path: path)
+        }
+        .disabled(coordinator.isScanning)
     }
 
     // MARK: - Snapshots section
@@ -190,7 +210,7 @@ struct SidebarView: View {
             if coordinator.snapshots.isEmpty {
                 Text("No snapshots yet")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .selectionDisabled()
             } else {
                 ForEach(coordinator.snapshots) { snapshot in
@@ -225,14 +245,19 @@ struct SidebarView: View {
                         Image(systemName: coverageIcon(entry.status))
                             .foregroundStyle(coverageColor(entry.status))
                             .imageScale(.small)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(entry.manager.displayName)
                                 .font(.caption)
                             Text(coverageDetail(entry.status))
                                 .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
+                        // On the text only, so VoiceOver can still reach the
+                        // Add Folder menu in the same row.
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(entry.manager.displayName): \(coverageDetail(entry.status))")
                         Spacer(minLength: 0)
                         if entry.status.isAccessNeeded {
                             addFolderMenu {
@@ -244,7 +269,6 @@ struct SidebarView: View {
                     }
                     .selectionDisabled()
                     .help(coverageDetail(entry.status))
-                    .accessibilityLabel("\(entry.manager.displayName): \(coverageDetail(entry.status))")
                 }
             }
         }
@@ -337,7 +361,7 @@ struct SidebarView: View {
                 if let summary = coordinator.lastScanSummary(relativeTo: context.date) {
                     Text(summary)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

@@ -168,7 +168,10 @@ struct PackageListView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if coordinator.isScanning {
+        if coordinator.isOpeningSavedResults, !coordinator.isScanning {
+            ProgressView("Opening your saved results\u{2026}")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if coordinator.isScanning {
             VStack(spacing: 12) {
                 ProgressView()
                 Text(scanningStatusText)
@@ -213,8 +216,19 @@ struct PackageListView: View {
         return "Scanning \(names.joined(separator: ", "))…"
     }
 
+    @ViewBuilder
     private var noMatchState: some View {
-        ContentUnavailableView.search(text: coordinator.searchQuery)
+        if coordinator.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Nothing was searched for: a manager whose scan failed, or a
+            // section where every row is hidden.
+            ContentUnavailableView {
+                Label("Nothing to Show Here", systemImage: "shippingbox")
+            } description: {
+                Text("These packages are hidden, or the last scan of this package manager didn\u{2019}t finish.")
+            }
+        } else {
+            ContentUnavailableView.search(text: coordinator.searchQuery)
+        }
     }
 
     // MARK: - Package list
@@ -282,6 +296,14 @@ private struct PackageRowView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .help("Pinned — floats to the top of the list")
+                            .accessibilityLabel("Pinned")
+                    }
+                    if coordinator.isHidden(package.id) {
+                        Image(systemName: "eye.slash")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Hidden: only shown because you searched for it")
+                            .accessibilityLabel("Hidden")
                     }
                 }
                 Text(package.version)
@@ -371,7 +393,7 @@ private struct CleanupAnnotationView: View {
             if let date = package.installedAt {
                 Text(ageLabel(date: date, confidence: package.installedAtConfidence))
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }

@@ -122,13 +122,13 @@ struct SkillsView: View {
     private func summaryText(analysis: AgentStackAnalysis) -> String {
         var parts: [String] = []
         if analysis.brokenSymlinkCount > 0 {
-            parts.append("\(analysis.brokenSymlinkCount) dangling symlink\(analysis.brokenSymlinkCount == 1 ? "" : "s")")
+            parts.append("\(analysis.brokenSymlinkCount) broken link\(analysis.brokenSymlinkCount == 1 ? "" : "s")")
         }
         if analysis.missingManifestCount > 0 {
             parts.append("\(analysis.missingManifestCount) missing SKILL.md")
         }
         if analysis.duplicatedSkillCount > 0 {
-            parts.append("\(analysis.duplicatedSkillCount) name\(analysis.duplicatedSkillCount == 1 ? "" : "s") installed in more than one root")
+            parts.append("\(analysis.duplicatedSkillCount) name\(analysis.duplicatedSkillCount == 1 ? "" : "s") installed in more than one place")
         }
         return parts.isEmpty
             ? "No issues detected across your agent skills."
@@ -193,18 +193,21 @@ private struct SkillRow: View {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.caption)
                             .foregroundStyle(.orange)
-                            .help("This skill name is installed in more than one tool root")
+                            .help("Installed in more than one place")
+                            .accessibilityLabel("Installed in more than one place")
                     }
                     if package.isBrokenAgentSkillLink {
                         Image(systemName: "link.badge.minus")
                             .font(.caption)
                             .foregroundStyle(.red)
-                            .help("Dangling symlink — target is missing")
+                            .help("Broken link: the skill it points to is missing")
+                            .accessibilityLabel("Broken link: the skill it points to is missing")
                     } else if package.isMissingManifestAgentSkill {
                         Image(systemName: "doc.badge.ellipsis")
                             .font(.caption)
-                            .foregroundStyle(.yellow)
-                            .help("No SKILL.md manifest found")
+                            .foregroundStyle(.orange)
+                            .help("Missing its SKILL.md file")
+                            .accessibilityLabel("Missing its SKILL.md file")
                     }
                 }
                 if !package.version.isEmpty {
@@ -224,7 +227,7 @@ private struct SkillRow: View {
             if let size = package.sizeBytes {
                 Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }

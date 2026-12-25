@@ -34,6 +34,13 @@ python3 scripts/generate-descriptions/generate.py --check
 `--check` may update ignored response caches or create a missing seed file. It
 does not replace `descriptions.json`.
 
+Re-apply the cleaning rules to the current file without fetching anything (its
+date is kept):
+
+```bash
+python3 scripts/generate-descriptions/generate.py --clean-existing
+```
+
 Use a separate output for partial development runs:
 
 ```bash
@@ -46,11 +53,22 @@ python3 scripts/generate-descriptions/generate.py \
 unless `--allow-partial` is explicitly supplied. That override is intentionally
 unsafe and must never be used for a release.
 
+## Cleaning
+
+npm fills a missing description with the start of the README, and some PyPI
+summaries are template text. `clean_description` removes badges, HTML, link
+syntax and line breaks from pip and npm entries, and drops an entry when nothing
+useful is left: only the package name, a placeholder, a bare link, or text
+mostly in a script other than Latin. The app shows its generic line for those.
+`CURATED_DESCRIPTIONS` holds a few hand-written lines for popular command-line
+tools, used only when the registry gives nothing usable.
+
 ## Safety and reproducibility
 
 - The production file is validated before an atomic replacement.
 - Counts must match the emitted keys, names must use the expected normalization,
-  and descriptions must be non-empty and bounded.
+  and descriptions must be non-empty, bounded, and free of HTML, badges, links
+  and line breaks.
 - Full runs must satisfy absolute count floors and retain at least 80% of every
   manager in the last-good corpus.
 - Per-package responses live in the ignored `.cache/` directory so interrupted

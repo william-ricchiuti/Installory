@@ -331,7 +331,8 @@ struct GemScannerTests {
         let script = ReinstallScriptGenerator().generate(missing: [missing]).scriptText
 
         #expect(removalCommand
-            == "/Users/tester/.rbenv/versions/3.2.2/bin/gem uninstall nokogiri -v 1.15.4")
+            == "/Users/tester/.rbenv/versions/3.2.2/bin/gem uninstall nokogiri -v 1.15.4 -x"
+                + " --install-dir /Users/tester/.rbenv/versions/3.2.2/lib/ruby/gems/3.2.0")
         #expect(script.contains("gem install nokogiri -v 1.15.4"))
         #expect(!script.contains("1.15.4-arm64-darwin"))
     }

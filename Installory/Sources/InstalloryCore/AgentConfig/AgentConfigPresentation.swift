@@ -48,7 +48,8 @@ extension AgentConfigAudit {
         let settingsSecrets = permissionProfiles.reduce(0) { total, profile in
             total + profile.maskedEnv.filter(\.isLiteralSecret).count
         }
-        return serverSecrets + settingsSecrets
+        let otherSecrets = findings.reduce(0) { $0 + $1.settingsSecrets.count }
+        return serverSecrets + settingsSecrets + otherSecrets
     }
 
     /// The variable or field name behind a secret finding (never the value),
@@ -59,6 +60,7 @@ extension AgentConfigAudit {
         case .mcpLiteralSecret:
             return finding.affectedServers.lazy.flatMap(\.literalSecretKeyNames).first
         case .settingsLiteralSecret:
+            if let secret = finding.settingsSecrets.first { return secret.value.key }
             let files = Set(finding.affectedFiles.map(\.standardizedFileURL.path))
             return permissionProfiles
                 .filter { files.contains($0.configFile.path) }
@@ -68,6 +70,20 @@ extension AgentConfigAudit {
         default:
             return nil
         }
+    }
+}
+
+extension AgentConfigAudit {
+    /// What to say when no permission settings were found. It must not promise
+    /// that tools ask first: only Claude Code and Codex are checked, a file may
+    /// have been unreadable, and opencode allows most actions by default.
+    public var emptyPermissionsText: String {
+        if unreadableSettingsFileCount > 0 {
+            return "Installory couldn't read some settings files, so it can't say what your AI tools may do without asking."
+        }
+        return "No permission settings found for Claude Code or Codex, so they use their own defaults. "
+            + "Installory doesn't check other tools' permissions; opencode, for example, runs most actions "
+            + "without asking unless you change it."
     }
 }
 

@@ -29,4 +29,19 @@ enum PythonRequirement {
         guard let lastAlphanumeric else { return "" }
         return String(trimmed[...lastAlphanumeric])
     }
+
+    /// True for a requirement that only applies when an optional extra is
+    /// asked for, such as `pytest>=7; extra == "test"`.
+    static func needsExtra(_ requiresDist: String) -> Bool {
+        guard let marker = requiresDist.firstIndex(of: ";") else { return false }
+        return requiresDist[marker...].range(
+            of: #"\bextra\s*=="#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    /// Names of the requirements that always apply, leaving out optional extras.
+    static func requiredNames(from requiresDist: [String]) -> [String] {
+        requiresDist.filter { !needsExtra($0) }.map(distributionName)
+    }
 }

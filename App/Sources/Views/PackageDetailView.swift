@@ -10,6 +10,9 @@ struct PackageDetailView: View {
     @State private var copiedCommand = false
     @State private var noteDraft = ""
     @State private var noteLoaded = false
+    /// Checked in a task, not in `body`: it resolves a folder grant and touches
+    /// the disk, and `body` runs on every keystroke in the note field.
+    @State private var installPathStatus: InstallPathStatus?
 
     var body: some View {
         ScrollView {
@@ -37,12 +40,43 @@ struct PackageDetailView: View {
                 noteDraft = coordinator.note(for: package.id) ?? ""
             }
         }
+        .onChange(of: coordinator.note(for: package.id) ?? "") { old, new in
+            // Loading or leaving sample data closes this view and swaps the notes.
+            // The draft must stay as typed then, because it is saved on the way out.
+            guard noteLoaded, coordinator.selectedPackage?.id == package.id else { return }
+            noteDraft = AppCoordinator.noteDraft(noteDraft, savedNoteChangedFrom: old, to: new)
+        }
+        // Checked again when a folder is allowed or removed, or a scan ends.
+        .task(id: installPathCheckKey) {
+            if let installPath = package.installPath {
+                installPathStatus = coordinator.packageInstallPathStatus(at: installPath)
+            } else {
+                installPathStatus = nil
+            }
+        }
         .onDisappear {
             // Selecting another package replaces this view (`.id(pkg.id)`),
             // which would drop an unsaved draft. Save it like Save Note does.
             guard noteLoaded else { return }
             coordinator.saveNoteDraftIfChanged(noteDraft, for: package.id)
         }
+    }
+
+    private var installPathHelp: String {
+        switch installPathStatus {
+        case .found: "Open the install path in Finder"
+        case .missing: "Nothing is at this path any more"
+        case .notAllowed: "Installory can\u{2019}t open this location because its folder isn\u{2019}t allowed"
+        case nil: "Checking this location"
+        }
+    }
+
+    private var installPathCheckKey: String {
+        [
+            package.installPath?.path ?? "",
+            "\(coordinator.folderAccess.grantedPaths.count)",
+            "\(coordinator.isScanning)",
+        ].joined(separator: "|")
     }
 
     // MARK: - Sections
@@ -64,7 +98,7 @@ struct PackageDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(coordinator.descriptionStore.descriptionOrFallback(for: package))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -94,7 +128,7 @@ struct PackageDetailView: View {
                     }
                     .help(coordinator.isHidden(package.id)
                         ? "Unhide this package"
-                        : "Hide this package from the inventory list")
+                        : "Hide from the list. Search for it to find it again")
                     .accessibilityLabel(coordinator.isHidden(package.id) ? "Show in list" : "Hide from list")
                 }
                 .buttonStyle(.borderless)
@@ -118,14 +152,13 @@ struct PackageDetailView: View {
                             .font(.system(.body, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
-                        let exists = coordinator.packageInstallPathExists(at: installPath)
                         Button("Reveal in Finder") {
                             coordinator.revealPackageInstallPath(at: installPath)
                         }
                         .buttonStyle(.borderless)
                         .font(.callout)
-                        .disabled(!exists)
-                        .help(exists ? "Open the install path in Finder" : "File no longer exists at this path")
+                        .disabled(installPathStatus != .found)
+                        .help(installPathHelp)
                     }
                 }
             }
@@ -139,7 +172,7 @@ struct PackageDetailView: View {
 
             if package.isReadOnly {
                 LabeledContent("") {
-                    Text("System (read-only)")
+                    Text(PackageOwnerCopy.readOnlyLabel(for: package))
                         .font(.caption)
                         .fontWeight(.medium)
                         .padding(.horizontal, 8)
@@ -178,7 +211,7 @@ struct PackageDetailView: View {
             HStack {
                 Text("Notes are stored locally and travel with the package across rescans.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Button("Save Note") {
                     coordinator.setNote(noteDraft, for: package.id)
@@ -197,16 +230,35 @@ struct PackageDetailView: View {
                 .font(.headline)
 
             let directDependents = coordinator.reverseDependencyIndex.dependents(of: package)
-            if directDependents.isEmpty {
+            // Tools that run on this runtime (npm tools on Homebrew's node).
+            // The verdict counts them, so this section has to as well.
+            let hosted = coordinator.reverseDependencyIndex.hostedPackages(of: package)
+            if !hosted.isEmpty {
+                Text(hostedSummary(hosted))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // An MCP server or a hook may start it.
+            let aiToolUse = coordinator.programsInUse.reason(for: package)
+            if let aiToolUse {
+                Text(verbatim: "\(aiToolUse).")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if directDependents.isEmpty && hosted.isEmpty && aiToolUse == nil {
                 Text(Denylist.default.isDenylisted(package)
                     ? "Nothing installed here uses it directly. It\u{2019}s still on Installory\u{2019}s list of tools many others rely on, so leave it installed."
                     : "Nothing installed here uses it directly.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
+            } else if !directDependents.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(directDependents.count) installed package\(directDependents.count == 1 ? "" : "s") depend on it directly.")
+                    Text(directDependents.count == 1
+                        ? "1 installed package depends on it directly."
+                        : "\(directDependents.count) installed packages depend on it directly.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     ReverseDependencyTree(
@@ -216,6 +268,14 @@ struct PackageDetailView: View {
                 }
             }
         }
+    }
+
+    private func hostedSummary(_ hosted: [Package]) -> String {
+        let limit = 10
+        let shown = hosted.prefix(limit).map(\.name).joined(separator: ", ")
+        let more = hosted.count > limit ? " and \(hosted.count - limit) more" : ""
+        let lead = hosted.count == 1 ? "1 installed tool runs on it" : "\(hosted.count) installed tools run on it"
+        return "\(lead): \(shown)\(more)."
     }
 
     // MARK: - Provenance section
@@ -249,6 +309,14 @@ struct PackageDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            } else if coordinator.isScanning || coordinator.isCollectingInstallHistory {
+                Text("Installory is still reading your install history.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if coordinator.installHistoryNotReadYet {
+                Text("Installory hasn\u{2019}t read your install history yet. Refresh to read it.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             } else {
                 // Provenance is on but no trace found for this package.
                 Text("No install trace found for this package.")
@@ -256,7 +324,7 @@ struct PackageDetailView: View {
                     .foregroundStyle(.secondary)
                 Text("Shell history may be truncated, or this package was installed before your history began.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -280,7 +348,7 @@ struct PackageDetailView: View {
             if package.isReadOnly {
                 removalMessage(
                     icon: "lock.fill",
-                    text: "This is a system package and cannot be removed."
+                    text: PackageOwnerCopy.readOnlyRemovalText(for: package)
                 )
             } else if package.manager == .mas {
                 removalMessage(
@@ -308,6 +376,9 @@ struct PackageDetailView: View {
            package.isRemovalScriptEligible(strategy: .trash) {
             return "Installory can only remove this by moving it to the Trash. Choose \u{201C}Move to Trash\u{201D} in Cleanup Mode to include it in a script."
         }
+        if Denylist.default.isDenylisted(package) {
+            return "Installory can\u{2019}t build a removal command for this. Many other tools rely on it, so leave it installed."
+        }
         return "Installory can\u{2019}t build a removal command for this. The note below explains how to remove it by hand."
     }
 
@@ -315,6 +386,7 @@ struct PackageDetailView: View {
         coordinator.promptBuilder(for: agent).removalPrompt(
             for: package,
             dependentsCount: coordinator.reverseDependencyIndex.dependents(of: package).count,
+            hostedCount: coordinator.reverseDependencyIndex.hostedPackages(of: package).count,
             verdict: coordinator.removalSafety(for: package),
             installedBy: AgentPromptBuilder.installerLabel(
                 from: coordinator.provenanceByPackageId[package.id]
@@ -364,7 +436,7 @@ struct PackageDetailView: View {
 
     private func verdictLabel(_ safety: RemovalSafety) -> String {
         switch safety {
-        case .safe:       "Safe to remove"
+        case .safe:       "Probably fine to remove"
         case .caution:    "Remove with care"
         case .leaveAlone: "Leave this installed"
         }
@@ -419,7 +491,9 @@ struct PackageDetailView: View {
     @ViewBuilder
     private func rawCommandDisclosure(_ cmd: String) -> some View {
         if Denylist.default.isDenylisted(package) {
-            Text("Raw command hidden for safety. Use the script flow above.")
+            Text(package.isRemovalScriptEligible(strategy: coordinator.removalStrategy)
+                ? "Raw command hidden for safety. Use the script flow above."
+                : "Raw command hidden for safety.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -438,6 +512,7 @@ struct PackageDetailView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(cmd, forType: .string)
                         copiedCommand = true
+                        AccessibilityNotification.Announcement("Command copied").post()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                             copiedCommand = false
                         }
@@ -461,7 +536,7 @@ struct PackageDetailView: View {
     private var removalScriptCaption: String {
         switch coordinator.snapshotBeforeRemoval {
         case .always:
-            return "Saves a snapshot so you can undo, then builds a script you review and run yourself."
+            return "Saves a snapshot of what was installed, then builds a script you review and run yourself."
         case .never:
             return "Builds a script you review and run yourself. No snapshot is saved."
         case .ask:
@@ -590,7 +665,7 @@ private struct ReverseDependencyNode: View {
             if !package.version.isEmpty {
                 Text(package.version)
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 1)

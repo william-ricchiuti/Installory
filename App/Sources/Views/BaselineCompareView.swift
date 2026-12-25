@@ -19,6 +19,8 @@ struct BaselineCompareView: View {
         }
         .padding(24)
         .frame(minWidth: 640, minHeight: 480)
+        // Import Another Saved Setup can fail while this sheet is open.
+        .actionErrorAlert(coordinator: coordinator)
         .sheet(isPresented: $showingReinstallScript) {
             if let changeSet = coordinator.baselineChangeSet {
                 reinstallScriptSheet(changeSet)
@@ -118,7 +120,7 @@ struct BaselineCompareView: View {
             systemImage: "arrow.triangle.2.circlepath",
             description: Text(
                 coordinator.baselinePayload == nil
-                    ? "Import a snapshot JSON captured on another Mac to see what's different here."
+                    ? "On the other Mac, choose Save This Setup. Then import that file here to see what's different."
                     : "This Mac matches the saved setup — no differences found."
             )
         )
@@ -131,9 +133,14 @@ struct BaselineCompareView: View {
         @ViewBuilder rows: () -> some View
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: systemImage)
-                .font(.headline)
-                .foregroundStyle(color)
+            Label {
+                Text(title)
+                    .foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: systemImage)
+                    .foregroundStyle(color)
+            }
+            .font(.headline)
             VStack(alignment: .leading, spacing: 4) {
                 rows()
             }
@@ -150,7 +157,11 @@ struct BaselineCompareView: View {
                 } label: {
                     Label("Generate Reinstall Script", systemImage: "arrow.counterclockwise.circle")
                 }
-                .help("Generate a script that reinstalls the \(changeSet.removed.count) package(s) missing from this Mac")
+                .help(
+                    changeSet.removed.count == 1
+                        ? "Generate a script that reinstalls the 1 package missing from this Mac"
+                        : "Generate a script that reinstalls the \(changeSet.removed.count) packages missing from this Mac"
+                )
             }
             if coordinator.baselinePayload != nil {
                 Button("Clear Saved Setup", role: .destructive) {
@@ -171,7 +182,8 @@ struct BaselineCompareView: View {
         return ScriptSheetView(
             title: "Reinstall Script Ready",
             filename: "installory-reinstall.sh",
-            scriptText: script.scriptText
+            scriptText: script.scriptText,
+            pasteableText: script.pasteableText
         )
     }
 }

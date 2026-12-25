@@ -12,7 +12,8 @@ struct SnapshotChangesTests {
         pip: [(qualifier: String, name: String, version: String)] = [],
         npm: [(name: String, version: String)] = [],
         cargo: [(name: String, version: String)] = [],
-        gem: [(qualifier: String, name: String, version: String)] = []
+        gem: [(qualifier: String, name: String, version: String)] = [],
+        reason: SnapshotReason = .manual
     ) -> Snapshot {
         var managers: [PackageManager: [SnapshotPackage]] = [:]
         if !brew.isEmpty {
@@ -45,7 +46,7 @@ struct SnapshotChangesTests {
         return Snapshot(
             id: UUID(),
             createdAt: Date(),
-            reason: .manual,
+            reason: reason,
             note: nil,
             payload: SnapshotPayload(managers: managers)
         )
@@ -309,5 +310,55 @@ struct SnapshotChangesTests {
         let result = snapshotChanges(from: snapshot, to: live)
         let vc = result.versionChanged[0]
         #expect(vc.id == "brew::ffmpeg")
+    }
+
+    // MARK: - Snapshots of a selection
+
+    @Test(arguments: [SnapshotReason.preCleanup, .preUninstall])
+    func snapshotBeforeARemovalIgnoresPackagesItNeverRecorded(reason: SnapshotReason) {
+        let snapshot = makeSnapshot(brew: [("jq", "1.7")], reason: reason)
+        let rest = (1...19).map { makePackage(manager: .brew, name: "tool\($0)") }
+
+        // Script made but not run yet: nothing has changed.
+        #expect(snapshotChanges(from: snapshot, to: rest + [makePackage(manager: .brew, name: "jq", version: "1.7")]).isEmpty)
+
+        let afterRemoval = snapshotChanges(from: snapshot, to: rest)
+        #expect(afterRemoval.added.isEmpty)
+        #expect(afterRemoval.removed.map(\.package.name) == ["jq"])
+
+        // A full inventory recorded under the same reason can still be compared in full.
+        #expect(snapshotChanges(from: snapshot, to: rest, scope: .everything).added.count == 19)
+    }
+
+    @Test func otherCopyOfARemovedPackageIsNotNew() {
+        // Removing one of two copies is what the Duplicates page is for.
+        let snapshot = makeSnapshot(pip: [("/a/python", "rich", "1")], reason: .preUninstall)
+        let live = [
+            makePackage(manager: .pip, name: "rich", qualifier: "/b/python"),
+            makePackage(manager: .pip, name: "black", qualifier: "/b/python"),
+        ]
+        let changes = snapshotChanges(from: snapshot, to: live)
+        #expect(changes.added.isEmpty)
+        #expect(changes.removed.map(\.package.name) == ["rich"])
+    }
+
+    // MARK: - Same package, different record
+
+    @Test func pythonSpellingsOfOneNameMatch() {
+        let snapshot = makeSnapshot(pip: [("/a/python", "typing-extensions", "4.0")])
+        let live = [makePackage(manager: .pip, name: "typing_extensions", qualifier: "/a/python", version: "4.0")]
+        #expect(snapshotChanges(from: snapshot, to: live).isEmpty)
+        #expect(snapshotDiff(snapshot: snapshot, livePackages: live).isEmpty)
+    }
+
+    @Test func olderSnapshotWithSignInDetailsMatchesACleanedScan() {
+        let snapshot = Snapshot(
+            id: UUID(), createdAt: Date(), reason: .manual, note: nil,
+            payload: SnapshotPayload(managers: [.cargo: [
+                SnapshotPackage(name: "t", version: "1", qualifier: "git+https://bot:pw@git.example.com/t", isExplicit: true),
+            ]])
+        )
+        let live = [makePackage(manager: .cargo, name: "t", qualifier: "git+https://git.example.com/t", version: "1")]
+        #expect(snapshotChanges(from: snapshot, to: live).isEmpty)
     }
 }

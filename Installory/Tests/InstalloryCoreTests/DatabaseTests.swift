@@ -158,7 +158,10 @@ struct DatabaseTests {
                         package_id, payload, collected_at, overall_confidence
                     ) VALUES (?, ?, ?, ?)
                     """,
-                arguments: ["brew::git", "{\"packageId\":\"brew::git\"}", 1_710_000_100, "high"]
+                arguments: ["brew::git", """
+                    {"packageId":"brew::git","fsInstallTime":1700000000,"nearbyProjects":[],"coInstalledWithin1h":[],
+                     "overallConfidence":"high","collectedAt":1710000100}
+                    """, 1_710_000_100, "high"]
             )
             try db.execute(
                 sql: """
