@@ -74,8 +74,8 @@ public struct MaskedValue: Sendable, Equatable, Hashable {
     public let isLiteralSecret: Bool
 
     public init(key: String, maskedValue: String, isLiteralSecret: Bool) {
-        self.key = key
-        self.maskedValue = maskedValue
+        self.key = UntrustedText.singleLine(key, limit: UntrustedText.nameLimit)
+        self.maskedValue = UntrustedText.singleLine(maskedValue, limit: 512)
         self.isLiteralSecret = isLiteralSecret
     }
 }
@@ -90,6 +90,8 @@ public enum AIClient: String, Sendable, Equatable, Hashable, CaseIterable {
     case vscode
     case codex
     case opencode
+    case gemini
+    case windsurf
 
     public var displayName: String {
         switch self {
@@ -99,6 +101,8 @@ public enum AIClient: String, Sendable, Equatable, Hashable, CaseIterable {
         case .vscode: "VS Code"
         case .codex: "Codex"
         case .opencode: "opencode"
+        case .gemini: "Gemini CLI"
+        case .windsurf: "Windsurf"
         }
     }
 }
@@ -133,7 +137,15 @@ public struct MCPServerEntry: Sendable, Equatable, Hashable, Identifiable {
     /// True when a command-line argument or the server URL contained what looks
     /// like a literal secret (masked argument, credentials or a key in the URL).
     public let hasInlineSecret: Bool
+    /// The folder the program starts in, when the settings name one.
+    public let workingDirectory: String?
+    /// Tells two addresses on the same host apart without keeping the address,
+    /// which can hold a key. Only meaningful while the app runs.
+    let addressFingerprint: Int?
 
+    /// Names, commands and arguments come from files anyone may have written,
+    /// so they are reduced to one line of visible text here, once, for every
+    /// place that shows them.
     public init(
         name: String,
         client: AIClient,
@@ -146,20 +158,28 @@ public struct MCPServerEntry: Sendable, Equatable, Hashable, Identifiable {
         urlHost: String?,
         configFile: URL,
         enabled: Bool,
-        hasInlineSecret: Bool = false
+        hasInlineSecret: Bool = false,
+        workingDirectory: String? = nil,
+        remoteAddress: String? = nil
     ) {
-        self.name = name
+        self.name = UntrustedText.singleLine(name, limit: UntrustedText.nameLimit)
         self.client = client
         self.scope = scope
         self.transport = transport
-        self.command = command
-        self.args = args
+        self.command = command.map { UntrustedText.singleLine($0, limit: 1_024) }
+        self.args = args.map { UntrustedText.singleLine($0, limit: 1_024) }
         self.maskedEnv = maskedEnv
         self.maskedHeaders = maskedHeaders
-        self.urlHost = urlHost
+        self.urlHost = urlHost.map { UntrustedText.singleLine($0, limit: 255) }
         self.configFile = configFile.standardizedFileURL
         self.enabled = enabled
         self.hasInlineSecret = hasInlineSecret
+        self.workingDirectory = workingDirectory
+        self.addressFingerprint = remoteAddress.map { address in
+            var hasher = Hasher()
+            hasher.combine(address.hasSuffix("/") ? String(address.dropLast()) : address)
+            return hasher.finalize()
+        }
     }
 
     public var id: String {
@@ -167,13 +187,15 @@ public struct MCPServerEntry: Sendable, Equatable, Hashable, Identifiable {
     }
 
     /// The parts that decide what actually runs; used to detect conflicting
-    /// definitions of the same server name.
+    /// definitions of the same server name. The program's folder is left out:
+    /// `npx` and `/opt/homebrew/bin/npx` are the same setup, and apps opened
+    /// from the Dock often need the second form.
     var definitionSignature: String {
         switch transport {
         case .stdio:
-            "stdio|\(command ?? "")|\(args.joined(separator: "\u{1F}"))"
+            "stdio|\(((command ?? "") as NSString).lastPathComponent)|\(args.joined(separator: "\u{1F}"))"
         case .remote:
-            "remote|\(urlHost ?? "")"
+            "remote|\(urlHost ?? "")|\(addressFingerprint.map(String.init) ?? "")"
         }
     }
 }
@@ -286,9 +308,9 @@ public struct AgentHook: Sendable, Equatable, Hashable {
     public let commands: [String]
 
     public init(event: String, matcher: String?, commands: [String]) {
-        self.event = event
-        self.matcher = matcher
-        self.commands = commands
+        self.event = UntrustedText.singleLine(event, limit: UntrustedText.nameLimit)
+        self.matcher = matcher.map { UntrustedText.singleLine($0, limit: UntrustedText.nameLimit) }
+        self.commands = commands.map { UntrustedText.singleLine($0, limit: 1_025) }
     }
 }
 
@@ -310,7 +332,14 @@ public struct PermissionProfile: Sendable, Equatable, Hashable, Identifiable {
     /// Codex `approval_policy` (e.g. `untrusted`, `on-request`, `never`).
     public let approvalPolicy: String?
     /// Codex `sandbox_mode` (e.g. `read-only`, `workspace-write`, `danger-full-access`).
+    /// Read from `default_permissions` when the file uses that newer key.
     public let sandboxMode: String?
+    /// Codex `default_permissions` as written, e.g. `:workspace`.
+    public let defaultPermissions: String?
+    /// Claude Code `disableAllHooks`: the hooks in the file don't run.
+    public let disableAllHooks: Bool
+    /// Claude Code `disableBypassPermissionsMode` is "disable".
+    public let bypassPermissionsDisabled: Bool
 
     public init(
         tool: PermissionTool,
@@ -325,21 +354,27 @@ public struct PermissionProfile: Sendable, Equatable, Hashable, Identifiable {
         enableAllProjectMcpServers: Bool? = nil,
         skipDangerousModePermissionPrompt: Bool? = nil,
         approvalPolicy: String? = nil,
-        sandboxMode: String? = nil
+        sandboxMode: String? = nil,
+        defaultPermissions: String? = nil,
+        disableAllHooks: Bool = false,
+        bypassPermissionsDisabled: Bool = false
     ) {
         self.tool = tool
         self.scope = scope
         self.configFile = configFile.standardizedFileURL
-        self.allow = allow
-        self.ask = ask
-        self.deny = deny
-        self.defaultMode = defaultMode
+        self.allow = allow.map { UntrustedText.singleLine($0, limit: 513) }
+        self.ask = ask.map { UntrustedText.singleLine($0, limit: 513) }
+        self.deny = deny.map { UntrustedText.singleLine($0, limit: 513) }
+        self.defaultMode = defaultMode.map { UntrustedText.singleLine($0, limit: UntrustedText.nameLimit) }
         self.hooks = hooks
         self.maskedEnv = maskedEnv
         self.enableAllProjectMcpServers = enableAllProjectMcpServers
         self.skipDangerousModePermissionPrompt = skipDangerousModePermissionPrompt
-        self.approvalPolicy = approvalPolicy
-        self.sandboxMode = sandboxMode
+        self.approvalPolicy = approvalPolicy.map { UntrustedText.singleLine($0, limit: UntrustedText.nameLimit) }
+        self.sandboxMode = sandboxMode.map { UntrustedText.singleLine($0, limit: UntrustedText.nameLimit) }
+        self.defaultPermissions = defaultPermissions.map { UntrustedText.singleLine($0, limit: UntrustedText.nameLimit) }
+        self.disableAllHooks = disableAllHooks
+        self.bypassPermissionsDisabled = bypassPermissionsDisabled
     }
 
     public var id: String { configFile.path }
@@ -353,7 +388,7 @@ public struct UnreadableConfigFile: Sendable, Equatable, Hashable {
         case tooLarge
         /// The file exists but could not be opened (permissions or sandbox).
         case unreadable
-        /// The file was read but is not valid JSON/TOML/UTF-8.
+        /// The file was read but is not valid JSON/TOML/UTF-8, or part of it isn't.
         case invalidFormat
     }
 
@@ -416,6 +451,9 @@ public struct AgentConfigFinding: Sendable, Equatable, Hashable, Identifiable {
     public let suggestedFix: String?
     public let affectedServers: [MCPServerEntry]
     public let affectedFiles: [URL]
+    /// For a key found outside MCP servers and `env` sections: where it is and
+    /// its masked value. Kept here so it survives copying the findings.
+    public let settingsSecrets: [SettingsSecret]
 
     public init(
         id: String,
@@ -426,7 +464,8 @@ public struct AgentConfigFinding: Sendable, Equatable, Hashable, Identifiable {
         explanation: String,
         suggestedFix: String? = nil,
         affectedServers: [MCPServerEntry] = [],
-        affectedFiles: [URL] = []
+        affectedFiles: [URL] = [],
+        settingsSecrets: [SettingsSecret] = []
     ) {
         self.id = id
         self.kind = kind
@@ -437,6 +476,7 @@ public struct AgentConfigFinding: Sendable, Equatable, Hashable, Identifiable {
         self.suggestedFix = suggestedFix
         self.affectedServers = affectedServers
         self.affectedFiles = affectedFiles
+        self.settingsSecrets = settingsSecrets
     }
 }
 

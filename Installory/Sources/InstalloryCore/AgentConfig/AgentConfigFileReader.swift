@@ -55,6 +55,15 @@ struct AgentConfigFileReader {
         return object
     }
 
+    /// Reads a TOML table. Whatever could be read is returned; when some lines
+    /// couldn't, the file is also reported, because a setting may be missing.
+    mutating func readTOML(_ url: URL, maximumBytes: Int) -> [String: TOMLValue]? {
+        guard let text = readText(url, maximumBytes: maximumBytes) else { return nil }
+        let result = MiniTOMLParser.parse(text)
+        if result.issues > 0 { record(url, .invalidFormat) }
+        return result.root
+    }
+
     mutating func record(_ url: URL, _ reason: UnreadableConfigFile.Reason) {
         let entry = UnreadableConfigFile(path: url, reason: reason)
         if !unreadable.contains(entry) { unreadable.append(entry) }

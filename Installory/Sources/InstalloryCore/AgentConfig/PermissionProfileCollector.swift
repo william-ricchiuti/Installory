@@ -66,7 +66,9 @@ struct PermissionProfileCollector {
                 AgentConfigSecretMasker.maskedPair(key: $0.0, value: $0.1)
             },
             enableAllProjectMcpServers: AgentConfigJSON.bool(object["enableAllProjectMcpServers"]),
-            skipDangerousModePermissionPrompt: skipPrompt
+            skipDangerousModePermissionPrompt: skipPrompt,
+            disableAllHooks: AgentConfigJSON.bool(object["disableAllHooks"]) == true,
+            bypassPermissionsDisabled: AgentConfigJSON.string(permissions["disableBypassPermissionsMode"]) == "disable"
         )
     }
 
@@ -87,7 +89,7 @@ struct PermissionProfileCollector {
     /// Permission rules are usually short patterns, but "don't ask again"
     /// approvals can capture full command lines that include tokens.
     private static func redactRule(_ rule: String) -> String {
-        AgentConfigSecretMasker.redactCommand(rule, maximumLength: 512)
+        UntrustedText.singleLine(AgentConfigSecretMasker.redactCommand(rule, maximumLength: 512))
     }
 
     /// Parses `hooks: { Event: [ { matcher, hooks: [ { type, command } ] } ] }`.
@@ -102,13 +104,13 @@ struct PermissionProfileCollector {
                 if let hooks = group["hooks"] as? [Any] {
                     for case let hook as [String: Any] in hooks {
                         if let command = AgentConfigJSON.string(hook["command"]) {
-                            commands.append(AgentConfigSecretMasker.redactCommand(command))
+                            commands.append(UntrustedText.singleLine(AgentConfigSecretMasker.redactCommand(command)))
                         } else if let type = AgentConfigJSON.string(hook["type"]) {
                             commands.append("(\(type) hook)")
                         }
                     }
                 } else if let command = AgentConfigJSON.string(group["command"]) {
-                    commands.append(AgentConfigSecretMasker.redactCommand(command))
+                    commands.append(UntrustedText.singleLine(AgentConfigSecretMasker.redactCommand(command)))
                 }
                 guard !commands.isEmpty else { continue }
                 result.append(AgentHook(event: event, matcher: matcher, commands: uniqued(commands)))
@@ -118,13 +120,46 @@ struct PermissionProfileCollector {
         return result
     }
 
+    /// Codex reads either `sandbox_mode` or the newer `default_permissions`
+    /// (learn.chatgpt.com config reference, checked 2026-12-25). The built-in
+    /// profiles mean the same as the old modes, so they're stored as those.
     static func codexProfile(url: URL, root: [String: TOMLValue]) -> PermissionProfile {
-        PermissionProfile(
+        let defaultPermissions = root["default_permissions"]?.stringValue
+        let sandboxFromPermissions: String? = switch defaultPermissions?.lowercased() {
+        case ":danger-full-access"?: "danger-full-access"
+        case ":workspace"?: "workspace-write"
+        case ":read-only"?: "read-only"
+        case let other?: "custom profile \(other)"
+        case nil: nil
+        }
+        return PermissionProfile(
             tool: .codex,
             scope: .user,
             configFile: url,
-            approvalPolicy: root["approval_policy"]?.stringValue,
-            sandboxMode: root["sandbox_mode"]?.stringValue
+            hooks: codexHooks(root: root),
+            approvalPolicy: approvalPolicy(root["approval_policy"]),
+            sandboxMode: root["sandbox_mode"]?.stringValue ?? sandboxFromPermissions,
+            defaultPermissions: defaultPermissions
         )
+    }
+
+    /// `approval_policy = { granular = { … } }` switches each kind of question
+    /// on or off; with all of them off Codex never asks.
+    private static func approvalPolicy(_ value: TOMLValue?) -> String? {
+        if let text = value?.stringValue { return text }
+        guard let granular = value?.tableValue?["granular"]?.tableValue else { return nil }
+        let answers = granular.values.compactMap(\.boolValue)
+        return !answers.isEmpty && !answers.contains(true) ? "never" : "granular"
+    }
+
+    /// `notify = ["program", "arg"]`: a program Codex starts by itself.
+    private static func codexHooks(root: [String: TOMLValue]) -> [AgentHook] {
+        let words = (root["notify"]?.arrayValue ?? []).compactMap(\.stringValue)
+        guard !words.isEmpty else { return [] }
+        let command = AgentConfigSecretMasker.maskArguments(words).args.joined(separator: " ")
+        return [AgentHook(
+            event: "Notification", matcher: nil,
+            commands: [AgentConfigSecretMasker.redactCommand(command)]
+        )]
     }
 }

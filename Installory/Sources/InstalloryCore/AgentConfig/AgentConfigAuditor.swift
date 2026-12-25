@@ -62,7 +62,7 @@ public struct AgentConfigAuditor: Sendable {
     ///   - fileAccess: Filesystem abstraction; inject a fake in tests.
     ///   - binarySearchDirectories: Where to look for bare commands such as
     ///     `npx`. Defaults to Homebrew, /usr/local/bin, /usr/bin, /bin,
-    ///     ~/.local/bin, ~/.cargo/bin, ~/.bun/bin, ~/.volta/bin and every
+    ///     ~/.local/bin, the folders common language tools use, and every
     ///     ~/.nvm/versions/node/*/bin. When provided, used exactly as given.
     public init(
         homeDirectory: URL,
@@ -90,15 +90,16 @@ public struct AgentConfigAuditor: Sendable {
         // Codex config.toml feeds both MCP servers and permissions; read it once.
         let codexURL = homeDirectory.appendingPathComponent(".codex/config.toml")
         var codexConfig: (url: URL, root: [String: TOMLValue])?
-        if let text = configReader.readText(codexURL, maximumBytes: limits.maximumConfigBytes) {
-            codexConfig = (codexURL, MiniTOMLParser.parse(text).root)
+        if let root = configReader.readTOML(codexURL, maximumBytes: limits.maximumConfigBytes) {
+            codexConfig = (codexURL, root)
         }
+        var settingsSecrets: [SettingsSecret] = []
 
         let servers = MCPServerCollector(
             homeDirectory: homeDirectory,
             projectRoots: projectRoots,
             limits: limits
-        ).collect(reader: &configReader, codexConfig: codexConfig)
+        ).collect(reader: &configReader, codexConfig: codexConfig, settingsSecrets: &settingsSecrets)
 
         let permissionProfiles = PermissionProfileCollector(
             homeDirectory: homeDirectory,
@@ -115,11 +116,19 @@ public struct AgentConfigAuditor: Sendable {
         let rules = AgentConfigFindingRules(
             homeDirectory: homeDirectory,
             binarySearchDirectories: explicitBinaryDirectories ?? defaultBinaryDirectories(),
-            access: fileAccess
+            access: fileAccess,
+            hasVersionManager: explicitBinaryDirectories == nil && hasVersionManager()
         )
         var findings: [AgentConfigFinding] = []
         findings += rules.mcpFindings(for: servers)
         findings += rules.unreadableFindings(configReader.unreadable, maximumBytes: limits.maximumConfigBytes)
+        // A file that is only too large already has its own finding.
+        findings += rules.unreadableFindings(
+            instructionReader.unreadable.filter { $0.reason != .tooLarge },
+            maximumBytes: limits.maximumInstructionBytes,
+            areInstructions: true
+        )
+        findings += rules.settingsSecretFindings(settingsSecrets)
         findings += rules.instructionFindings(instructionFiles, projectRoots: projectRoots)
         findings += rules.permissionFindings(permissionProfiles)
 
@@ -164,7 +173,17 @@ public struct AgentConfigAuditor: Sendable {
             home.appendingPathComponent(".cargo/bin"),
             home.appendingPathComponent(".bun/bin"),
             home.appendingPathComponent(".volta/bin"),
-        ]
+        ] + [
+            "Library/pnpm", ".asdf/shims", ".local/share/mise/shims", ".nodenv/shims", ".pyenv/shims",
+            ".rbenv/shims", ".deno/bin", "go/bin", ".docker/bin", ".npm-global/bin", ".opencode/bin",
+        ].map { home.appendingPathComponent($0) }
+    }
+
+    /// Tools that switch versions keep programs in folders that depend on the
+    /// project, so "not in the usual places" says little on such a Mac.
+    private func hasVersionManager() -> Bool {
+        [".local/share/fnm", "Library/Application Support/fnm", ".fnm", ".local/share/mise", ".asdf", ".nodenv", ".nix-profile"]
+            .contains { fileAccess.fileExists(at: homeDirectory.appendingPathComponent($0)) }
     }
 
     private func defaultBinaryDirectories() -> [URL] {
