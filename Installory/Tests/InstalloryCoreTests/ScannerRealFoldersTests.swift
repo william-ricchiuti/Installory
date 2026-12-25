@@ -329,4 +329,43 @@ struct ScannerRealFoldersTests {
             #expect(!trace.entries.contains { $0.url.path.contains("/Documents") }, "granting \(grant.path)")
         }
     }
+
+    // MARK: - Gems, Cargo, App Store
+
+    private func gems(_ home: TemporaryHome) async throws -> [Package] {
+        try await GemScanner(homeDirectory: home.url, environment: .empty).scan()
+            .filter { $0.qualifier?.hasPrefix(home.url.path) == true }
+    }
+
+    @Test("gems from every common Ruby setup are found once")
+    func rubySetups() async throws {
+        let home = try TemporaryHome()
+        let folders = [
+            ".local/share/gem/ruby/3.4.0", ".rvm/gems/ruby-3.4.1",
+            ".asdf/installs/ruby/3.4.1/lib/ruby/gems/3.4.0",
+            ".local/share/mise/installs/ruby/3.4.1/lib/ruby/gems/3.4.0",
+            ".rubies/ruby-3.4.1/lib/ruby/gems/3.4.0",
+            ".rbenv/versions/3.4.1/lib/ruby/gems/3.4.0",
+        ]
+        for (index, folder) in folders.enumerated() {
+            try home.write("\(folder)/specifications/tool\(index)-1.0.0.gemspec")
+        }
+        try home.link(".local/share/mise/installs/ruby/3.4", to: ".local/share/mise/installs/ruby/3.4.1")
+        let found = try await gems(home)
+        #expect(found.map(\.name) == (0..<folders.count).map { "tool\($0)" })
+        #expect(found.allSatisfy { $0.qualifier?.contains("/ruby/3.4/") == false })
+    }
+
+    @Test("gems that came with Ruby are told apart from installed ones")
+    func bundledGems() async throws {
+        let home = try TemporaryHome()
+        let ruby = ".rbenv/versions/3.4.1/lib/ruby/gems/3.4.0/specifications"
+        for gem in ["rbs-3.8.0", "test-unit-3.6.7", "jekyll-4.3.0", "iso-639-0.3.8"] {
+            try home.write("\(ruby)/\(gem).gemspec")
+        }
+        try home.write(".gem/ruby/3.4.0/specifications/rake-13.3.0.gemspec")
+        let found = try await gems(home)
+        #expect(Set(found.filter(\.isExplicit).map(\.name)) == ["jekyll", "iso-639", "rake"])
+        #expect(found.first { $0.name == "iso-639" }?.version == "0.3.8")
+    }
 }

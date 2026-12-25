@@ -71,13 +71,19 @@ public struct GemScanner: PackageScanner, Sendable {
             candidates.append(contentsOf: try specificationDirs(inGemsRoot: root))
         }
 
+        // Version managers add links such as `3.4` -> `3.4.1`. Take the real
+        // folder first so its gems keep the same path when a link appears.
+        let located = candidates.map {
+            (url: $0, resolved: directoryAccess.resolvingSymlinks(at: $0).standardizedFileURL.path)
+        }
+        let realFirst = located.filter { $0.url.standardizedFileURL.path == $0.resolved }
+            + located.filter { $0.url.standardizedFileURL.path != $0.resolved }
         var seen: Set<String> = []
         var result: [URL] = []
-        for candidate in candidates {
+        for candidate in realFirst {
             try Task.checkCancellation()
-            let resolved = directoryAccess.resolvingSymlinks(at: candidate).path
-            guard seen.insert(resolved).inserted else { continue }
-            result.append(candidate)
+            guard seen.insert(candidate.resolved).inserted else { continue }
+            result.append(candidate.url)
         }
         let sortedResult = result.sorted { $0.path < $1.path }
         try Task.checkCancellation()
@@ -93,14 +99,25 @@ public struct GemScanner: PackageScanner, Sendable {
             URL(fileURLWithPath: "/usr/local/lib/ruby/gems"),
             URL(fileURLWithPath: "/Library/Ruby/Gems"),
             userGemHome,
+            // Where `gem install --user-install` puts gems when ~/.gem doesn't exist.
+            homeDirectory.appendingPathComponent(".local/share/gem/ruby"),
+            homeDirectory.appendingPathComponent(".rvm/gems"),
         ]
 
-        let rbenvVersions = homeDirectory.appendingPathComponent(".rbenv/versions")
-        let versions = denials.contents(of: rbenvVersions, using: directoryAccess)
-        try Task.checkCancellation()
-        for version in versions {
+        // Each of these holds one folder per installed Ruby.
+        for relative in [
+            ".rbenv/versions", ".rvm/rubies", ".rubies",
+            ".asdf/installs/ruby", ".local/share/mise/installs/ruby",
+        ] {
+            let versions = denials.contents(
+                of: homeDirectory.appendingPathComponent(relative),
+                using: directoryAccess
+            )
             try Task.checkCancellation()
-            roots.append(version.appendingPathComponent("lib/ruby/gems"))
+            for version in versions {
+                try Task.checkCancellation()
+                roots.append(version.appendingPathComponent("lib/ruby/gems"))
+            }
         }
 
         return roots
@@ -191,7 +208,7 @@ public struct GemScanner: PackageScanner, Sendable {
             installedAt: directoryAccess.modificationDate(at: gemspec),
             installedAtConfidence: .low,
             sizeBytes: sizeBytes,
-            isExplicit: true,
+            isExplicit: !cameWithRuby(parsed.name, in: specificationsDir),
             isReadOnly: isSystemGemPath(specificationsDir),
             dependencies: dependencies,
             lastSeen: Date()
@@ -213,7 +230,10 @@ public struct GemScanner: PackageScanner, Sendable {
         let parts = basename.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count >= 2 else { return nil }
 
-        for index in parts.indices.dropFirst() where isGemVersion(parts[index]) {
+        // A name can contain a number (`iso-639-0.3.8`), so a segment with a dot
+        // is preferred. A few old gems use a plain number as their version.
+        let versions = parts.indices.dropFirst().filter { isGemVersion(parts[$0]) }
+        if let index = versions.first(where: { parts[$0].contains(".") }) ?? versions.first {
             let name = parts[..<index].joined(separator: "-")
             guard !name.isEmpty else { return nil }
             let platform = parts[(index + 1)...].joined(separator: "-")
@@ -243,7 +263,9 @@ public struct GemScanner: PackageScanner, Sendable {
 
     private func parseRuntimeDependencies(in gemspec: URL) throws -> [String] {
         try Task.checkCancellation()
-        guard let data = try? directoryAccess.data(contentsOf: gemspec),
+        guard let data = try? directoryAccess.data(
+                  contentsOf: gemspec, maximumBytes: 1_024 * 1_024, from: .prefix
+              ),
               let text = String(data: data, encoding: .utf8) else { return [] }
         try Task.checkCancellation()
 
@@ -316,6 +338,29 @@ public struct GemScanner: PackageScanner, Sendable {
     ) -> String? {
         let value = String(line[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
+    }
+
+    /// Gems that every Ruby release installs by itself. They sit next to the
+    /// user's gems, and scripts expect them to be there.
+    private static let gemsBundledWithRuby: Set<String> = [
+        "abbrev", "base64", "benchmark", "bigdecimal", "csv", "debug", "drb",
+        "fiddle", "getoptlong", "irb", "logger", "matrix", "minitest",
+        "mutex_m", "net-ftp", "net-imap", "net-pop", "net-smtp", "nkf",
+        "observer", "ostruct", "power_assert", "prime", "pstore", "racc", "rake",
+        "rbs", "rdoc", "readline", "reline", "repl_type_completor", "resolv-replace",
+        "rexml", "rinda", "rss", "syslog", "test-unit", "typeprof", "win32ole",
+        "win32-registry",
+    ]
+
+    /// True for a bundled gem inside a Ruby's own folder. Homebrew keeps the
+    /// bundled ones apart, so what is in its shared gems folder was installed
+    /// by the user, as was anything in a per-user gems folder.
+    private func cameWithRuby(_ name: String, in specificationsDir: URL) -> Bool {
+        let path = specificationsDir.path
+        return Self.gemsBundledWithRuby.contains(name)
+            && path.contains("/lib/ruby/gems/")
+            && !path.hasPrefix("/opt/homebrew/lib/")
+            && !path.hasPrefix("/usr/local/lib/")
     }
 
     private func isSystemGemPath(_ url: URL) -> Bool {
