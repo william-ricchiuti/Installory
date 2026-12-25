@@ -32,36 +32,13 @@ private func scriptLines(_ text: String) -> [String] {
     text.components(separatedBy: "\n")
 }
 
-/// Asserts the F4 shape: header comments at top level, then exactly one
-/// `( … )` subshell whose first line enables strict mode, and nothing
-/// executable outside it.
-private func expectSubshellShape(_ text: String, sourceLocation: SourceLocation = #_sourceLocation) {
+/// Asserts the shape of every generated script: header comments at top level, then one
+/// outer `( … )` that holds every executable line. Each command inside is followed by its
+/// own check, and the script ends with the list of steps that failed.
+private func expectScriptShape(_ text: String, steps: Int, sourceLocation: SourceLocation = #_sourceLocation) {
     #expect(text.hasPrefix("#!/usr/bin/env bash\n"), sourceLocation: sourceLocation)
     #expect(text.hasSuffix(")\n"), sourceLocation: sourceLocation)
     let lines = scriptLines(text).dropLast() // trailing "" after final newline
-    guard let open = lines.firstIndex(of: "(") else {
-        Issue.record("no subshell opener", sourceLocation: sourceLocation)
-        return
-    }
-    // Everything before the opener is a comment.
-    for line in lines[..<open] {
-        #expect(line.hasPrefix("#"), "executable line outside subshell: \(line)", sourceLocation: sourceLocation)
-    }
-    #expect(lines[open + 1] == "set -euo pipefail", sourceLocation: sourceLocation)
-    #expect(lines.last == ")", sourceLocation: sourceLocation)
-    // Strict mode appears exactly once, inside the subshell.
-    #expect(lines.filter { $0 == "set -euo pipefail" }.count == 1, sourceLocation: sourceLocation)
-    #expect(lines.filter { $0 == "(" }.count == 1, sourceLocation: sourceLocation)
-}
-
-/// Asserts the 1.6.1 cleanup-script shape: header comments at top level, then
-/// one outer `( … )` that holds every executable line. Inside it, each group of
-/// commands opens its own `(` + `set -euo pipefail` and closes with
-/// `) || failed+=("…")`, and the script ends with the failure summary.
-private func expectGroupedShape(_ text: String, groups: Int, sourceLocation: SourceLocation = #_sourceLocation) {
-    #expect(text.hasPrefix("#!/usr/bin/env bash\n"), sourceLocation: sourceLocation)
-    #expect(text.hasSuffix(")\n"), sourceLocation: sourceLocation)
-    let lines = scriptLines(text).dropLast()
     guard let open = lines.firstIndex(of: "(") else {
         Issue.record("no subshell opener", sourceLocation: sourceLocation)
         return
@@ -71,8 +48,8 @@ private func expectGroupedShape(_ text: String, groups: Int, sourceLocation: Sou
     }
     #expect(lines[open + 1] == "failed=()", sourceLocation: sourceLocation)
     #expect(lines.last == ")", sourceLocation: sourceLocation)
-    #expect(lines.filter { $0 == "set -euo pipefail" }.count == groups, sourceLocation: sourceLocation)
-    #expect(lines.filter { $0.hasPrefix(") || failed+=(") }.count == groups, sourceLocation: sourceLocation)
+    #expect(lines.filter { $0 == "(" }.count == 1, sourceLocation: sourceLocation)
+    #expect(lines.filter { $0.hasPrefix("[ $? -eq 0 ] || failed+=(") }.count == steps, sourceLocation: sourceLocation)
     #expect(lines.contains("if [ ${#failed[@]} -gt 0 ]; then"), sourceLocation: sourceLocation)
 }
 
@@ -81,8 +58,8 @@ struct ScriptSubshellTests {
     @Test("Empty cleanup script is header plus an empty outer subshell")
     func emptyCleanupScript() {
         let text = ScriptGenerator().generate(packages: []).scriptText
-        expectGroupedShape(text, groups: 0)
-        #expect(text.contains("stops at the first error in each group"))
+        expectScriptShape(text, steps: 0)
+        #expect(text.contains("If a step fails, the script carries on"))
         #expect(!text.contains("subshell"), "the header is in plain words")
     }
 
@@ -93,7 +70,7 @@ struct ScriptSubshellTests {
             packages: [package(.brew, "jq"), package(.brew, "git")],
             snapshot: snapshot
         ).scriptText
-        expectGroupedShape(text, groups: 1)
+        expectScriptShape(text, steps: 1)
 
         let lines = scriptLines(text)
         let open = lines.firstIndex(of: "(")!
@@ -113,7 +90,7 @@ struct ScriptSubshellTests {
             installPath: "/Users/x/.claude/skills/app-design"
         )
         let text = ScriptGenerator().generate(packages: [skill], strategy: .trash).scriptText
-        expectGroupedShape(text, groups: 1)
+        expectScriptShape(text, steps: 1)
         let lines = scriptLines(text)
         let open = lines.firstIndex(of: "(")!
         let mkdir = lines.firstIndex { $0.hasPrefix(#"mkdir -p "$HOME/.Trash/installory-"#) }!
@@ -123,9 +100,9 @@ struct ScriptSubshellTests {
     @Test("Reinstall and restore scripts use the same subshell shape")
     func reinstallScriptShape() {
         let generator = ReinstallScriptGenerator()
-        expectSubshellShape(generator.generate(missing: []).scriptText)
+        expectScriptShape(generator.generate(missing: []).scriptText, steps: 0)
         let restore = generator.generate(removing: [package(.brew, "jq")]).scriptText
-        expectSubshellShape(restore)
+        expectScriptShape(restore, steps: 1)
         let lines = scriptLines(restore)
         let open = lines.firstIndex(of: "(")!
         let install = lines.firstIndex { $0.hasPrefix("brew install jq") }
@@ -141,13 +118,13 @@ struct RemovalScriptEligibilityTests {
         let text = generator.generate(packages: [pkg], strategy: strategy).scriptText
         let lines = scriptLines(text)
         guard let open = lines.firstIndex(of: "(") else { return [] }
-        // Ignore the script's own scaffolding: subshell brackets, strict mode,
-        // failure bookkeeping and the final summary.
-        let scaffolding: Set<String> = ["(", ")", "set -euo pipefail", "failed=()", "fi", "  exit 1",
-                                        "if [ ${#failed[@]} -gt 0 ]; then"]
+        // Ignore the script's own scaffolding: subshell brackets, failure
+        // bookkeeping and the final summary.
+        let scaffolding: Set<String> = ["(", ")", "failed=()", "trap 'exit 130' INT", "fi", "  exit 1",
+                                        "export HOMEBREW_NO_AUTOREMOVE=1", "if [ ${#failed[@]} -gt 0 ]; then"]
         return lines[(open + 1)...].filter { line in
             !line.isEmpty && !line.hasPrefix("#") && !scaffolding.contains(line)
-                && !line.hasPrefix(") || failed+=(") && !line.trimmingCharacters(in: .whitespaces).hasPrefix("echo ")
+                && !line.hasPrefix("[ $? -eq 0 ] ||") && !line.hasPrefix("  printf ") && !line.trimmingCharacters(in: .whitespaces).hasPrefix("echo ")
                 && !line.hasPrefix("mkdir -p ")
         }
     }

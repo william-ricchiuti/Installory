@@ -88,13 +88,13 @@ struct ScriptGeneratorTests {
         #expect(lines(of: script).contains("brew uninstall --cask warp"))
         #expect(script.contains("# === Homebrew Casks ==="))
 
-        // Artifact path comments appear immediately after the command
+        // Artifact path comments appear right after the command and its check
         let scriptLines = lines(of: script)
         let cmdIndex = scriptLines.firstIndex(of: "brew uninstall --cask warp")
         if let cmdIndex {
-            #expect(scriptLines[cmdIndex + 1] == "# Files brew may not remove automatically:")
-            #expect(scriptLines[cmdIndex + 2] == "#   /Applications/Warp.app")
-            #expect(scriptLines[cmdIndex + 3] == "#   ~/Library/Application Support/Warp")
+            #expect(scriptLines[cmdIndex + 2] == "# Files brew may not remove automatically:")
+            #expect(scriptLines[cmdIndex + 3] == "#   /Applications/Warp.app")
+            #expect(scriptLines[cmdIndex + 4] == "#   ~/Library/Application Support/Warp")
         }
     }
 
@@ -364,12 +364,15 @@ struct ScriptGeneratorTests {
 
     // MARK: - Preamble correctness
 
-    @Test func scriptUsesStrictBashPreamble() {
-        let result = generator.generate(packages: [makePackage(manager: .brew, name: "jq")])
-        #expect(result.scriptText.contains("set -euo pipefail"))
-        // Must NOT use the weaker "set -e" alone on its own line
-        let strictLine = lines(of: result.scriptText).contains("set -euo pipefail")
-        #expect(strictLine)
+    @Test func everyCommandIsFollowedByItsOwnCheck() {
+        let result = generator.generate(packages: [
+            makePackage(manager: .brew, name: "jq"), makePackage(manager: .cargo, name: "bat"),
+        ])
+        let all = lines(of: result.scriptText)
+        for (command, label) in [("brew uninstall jq", "Homebrew Formulae: jq"), ("cargo uninstall bat", "Cargo (Rust): bat")] {
+            let index = all.firstIndex(of: command)
+            #expect(index.map { all[$0 + 1] } == "[ $? -eq 0 ] || failed+=('\(label)')")
+        }
     }
 
     @Test func scriptEndsWithNewline() {
@@ -462,12 +465,12 @@ struct ScriptGeneratorTests {
 
     @Test func removalCommandBrewFormula() {
         let pkg = makePackage(manager: .brew, name: "jq")
-        #expect(generator.removalCommand(for: pkg) == "brew uninstall jq")
+        #expect(generator.removalCommand(for: pkg) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall jq")
     }
 
     @Test func removalCommandBrewCask() {
         let pkg = makePackage(manager: .brewCask, name: "visual-studio-code")
-        #expect(generator.removalCommand(for: pkg) == "brew uninstall --cask visual-studio-code")
+        #expect(generator.removalCommand(for: pkg) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --cask visual-studio-code")
     }
 
     @Test func removalCommandPipWithQualifier() {
@@ -544,7 +547,7 @@ struct ScriptGeneratorTests {
     @Test("CORE25-007: gem removal targets the recorded version")
     func gemRemovalTargetsRecordedVersion() {
         let pkg = makePackage(manager: .gem, name: "nokogiri", version: "1.15.4")
-        #expect(generator.removalCommand(for: pkg) == "gem uninstall nokogiri -v 1.15.4")
+        #expect(generator.removalCommand(for: pkg) == "gem uninstall nokogiri -v 1.15.4 -x")
     }
 
     @Test("CORE25-007: cleanup keeps every selected version of the same gem")
@@ -559,8 +562,8 @@ struct ScriptGeneratorTests {
             .filter { $0.hasPrefix("gem uninstall nokogiri -v ") }
 
         #expect(commands == [
-            "gem uninstall nokogiri -v 1.15.4 --install-dir /Users/tester/.gem/ruby/3.3.0",
-            "gem uninstall nokogiri -v 1.16.8 --install-dir /Users/tester/.gem/ruby/3.3.0",
+            "gem uninstall nokogiri -v 1.15.4 -x --install-dir /Users/tester/.gem/ruby/3.3.0",
+            "gem uninstall nokogiri -v 1.16.8 -x --install-dir /Users/tester/.gem/ruby/3.3.0",
         ])
     }
 
@@ -645,8 +648,8 @@ struct ScriptGeneratorQualifierTests {
         let commands = commandLines(script, containing: "uninstall -g typescript")
         #expect(commands.count == 2)
         #expect(Set(commands).count == 2)
-        #expect(commands.contains("/Users/w/.nvm/versions/node/v18.19.1/bin/npm uninstall -g typescript"))
-        #expect(commands.contains("/Users/w/.nvm/versions/node/v20.11.0/bin/npm uninstall -g typescript"))
+        #expect(commands.contains("PATH=/Users/w/.nvm/versions/node/v18.19.1/bin:\"$PATH\" /Users/w/.nvm/versions/node/v18.19.1/bin/npm uninstall -g typescript --prefix /Users/w/.nvm/versions/node/v18.19.1"))
+        #expect(commands.contains("PATH=/Users/w/.nvm/versions/node/v20.11.0/bin:\"$PATH\" /Users/w/.nvm/versions/node/v20.11.0/bin/npm uninstall -g typescript --prefix /Users/w/.nvm/versions/node/v20.11.0"))
     }
 
     @Test("CORE-03: the same gem under two Ruby installs emits two distinct commands")
@@ -659,8 +662,8 @@ struct ScriptGeneratorQualifierTests {
         let commands = commandLines(script, containing: "uninstall bundler")
         #expect(commands.count == 2)
         #expect(Set(commands).count == 2)
-        #expect(commands.contains("/Users/w/.rbenv/versions/3.1.4/bin/gem uninstall bundler -v 1.0.0"))
-        #expect(commands.contains("/Users/w/.rbenv/versions/3.2.2/bin/gem uninstall bundler -v 1.0.0"))
+        #expect(commands.contains("/Users/w/.rbenv/versions/3.1.4/bin/gem uninstall bundler -v 1.0.0 -x --install-dir /Users/w/.rbenv/versions/3.1.4/lib/ruby/gems/3.1.0"))
+        #expect(commands.contains("/Users/w/.rbenv/versions/3.2.2/bin/gem uninstall bundler -v 1.0.0 -x --install-dir /Users/w/.rbenv/versions/3.2.2/lib/ruby/gems/3.2.0"))
     }
 
     @Test("CORE-03: npm sections are grouped per Node install")
@@ -691,14 +694,14 @@ struct ScriptGeneratorQualifierTests {
             makePackage(manager: .gem, name: "bundler", qualifier: "/Users/w/.gem/ruby/3.2.0/specifications"),
         ]).scriptText
 
-        #expect(script.contains("gem uninstall bundler -v 1.0.0 --install-dir /Users/w/.gem/ruby/3.2.0"))
+        #expect(script.contains("gem uninstall bundler -v 1.0.0 -x --install-dir /Users/w/.gem/ruby/3.2.0"))
     }
 
     @Test("CORE-03: removalCommand honours the qualifier, matching the generated script")
     func removalCommandHonoursQualifier() {
         let pkg = makePackage(manager: .npm, name: "typescript", qualifier: node20)
         #expect(generator.removalCommand(for: pkg)
-            == "/Users/w/.nvm/versions/node/v20.11.0/bin/npm uninstall -g typescript")
+            == "PATH=/Users/w/.nvm/versions/node/v20.11.0/bin:\"$PATH\" /Users/w/.nvm/versions/node/v20.11.0/bin/npm uninstall -g typescript --prefix /Users/w/.nvm/versions/node/v20.11.0")
     }
 
     @Test("CORE-03: unqualified npm and gem packages keep the ambient commands")

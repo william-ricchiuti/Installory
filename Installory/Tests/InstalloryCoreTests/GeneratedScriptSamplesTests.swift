@@ -61,6 +61,10 @@ struct GeneratedScriptSamplesTests {
             ("uninstall.sh", generator.generate(packages: samples).scriptText),
             ("trash.sh", generator.generate(packages: samples, strategy: .trash).scriptText),
             ("uninstall-with-denylist.sh", ScriptGenerator().generate(packages: samples).scriptText),
+            ("restore.sh", ReinstallScriptGenerator().generate(removing: samples).scriptText),
+            ("restore-from-trash.sh", ReinstallScriptGenerator().generate(
+                removing: samples, cleanup: generator.generate(packages: samples, strategy: .trash)
+            ).scriptText),
             ("empty.sh", generator.generate(packages: []).scriptText),
         ]
         for (name, text) in scripts {

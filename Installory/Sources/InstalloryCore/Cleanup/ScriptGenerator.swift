@@ -16,12 +16,21 @@ public struct SnapshotContext: Sendable {
 
 /// The output of `ScriptGenerator.generate(packages:snapshot:)`.
 public struct GeneratedScript: Sendable {
-    /// Complete shell script text, ready to paste into Terminal.
+    /// Complete shell script text, to read or save as a file. To paste it into Terminal,
+    /// use ``pasteableText``.
     public let scriptText: String
     /// Packages omitted because `isReadOnly == true`. Never appear in the script.
     public let skippedReadOnly: [Package]
     /// Packages included in the script as commented-out lines with a warning banner.
     public let warnedDenylisted: [Package]
+    /// Trash mode only: where the script puts each item it moves, keyed by the path the
+    /// item came from. Pass this script to `ReinstallScriptGenerator.generate(removing:cleanup:)`
+    /// so the undo script moves those items back. Values are already shell-quoted.
+    let trashDestinations: [String: String]
+
+    /// The script in a form that can be pasted straight into Terminal. Use this for
+    /// "Copy"; show and save `scriptText`.
+    public var pasteableText: String { shellPasteableText(for: scriptText) }
 }
 
 /// How a generated removal script should treat file-backed packages.
@@ -138,7 +147,10 @@ public struct ScriptGenerator: Sendable {
         if package.manager == .uv, UvToolEnvironmentIdentity.target(from: package.qualifier) == nil {
             return nil
         }
-        return renderCommand(for: package)
+        let command = renderCommand(for: package)
+        // The script sets this once at the top; a single line has to carry it.
+        return package.manager == .brew || package.manager == .brewCask
+            ? "HOMEBREW_NO_AUTOREMOVE=1 \(command)" : command
     }
 
     public func generate(
@@ -174,7 +186,8 @@ public struct ScriptGenerator: Sendable {
         return GeneratedScript(
             scriptText: script,
             skippedReadOnly: skippedReadOnly,
-            warnedDenylisted: warnedDenylisted
+            warnedDenylisted: warnedDenylisted,
+            trashDestinations: trash.names.mapValues { "\(trash.root)/\(shellArgument($0))" }
         )
     }
 
@@ -190,15 +203,19 @@ public struct ScriptGenerator: Sendable {
         var header: [String] = []
         appendHeader(to: &header, snapshot: snapshot, strategy: strategy)
         var out: [String] = []
-        if strategy == .trash && active.contains(where: { Self.trashSource(for: $0) != nil }) {
+        if (active + denylisted).contains(where: { $0.manager == .brew || $0.manager == .brewCask }) {
+            out.append("# Remove only what is listed here. Without this, Homebrew also removes")
+            out.append("# other packages it thinks nothing needs any more.")
+            out.append("export HOMEBREW_NO_AUTOREMOVE=1")
+        }
+        if !trash.names.isEmpty {
             out.append("mkdir -p \(trash.root) || failed+=(\"Trash folder\")")
         }
         appendManagerSections(packages: active, strategy: strategy, trash: trash, to: &out)
-        out.append(shellGroupEndMarker)
         if !denylisted.isEmpty {
             appendDenylistSection(packages: denylisted, to: &out)
         }
-        return assembleGroupedScript(header: header, body: out)
+        return assembleStepScript(header: header, body: out)
     }
 
     private func appendHeader(to out: inout [String], snapshot: SnapshotContext?, strategy: RemovalStrategy) {
@@ -270,17 +287,25 @@ public struct ScriptGenerator: Sendable {
             let byQualifier = Dictionary(grouping: packages) { $0.qualifier ?? "" }
             for qualifier in byQualifier.keys.sorted() {
                 let pkgs = byQualifier[qualifier]!
-                let sorted = topologicalSort(pkgs)
+                // Extensions list no dependencies here, and rows saved by older versions
+                // can share an id, which the dependency sort would drop.
+                let sorted = manager == .editorExtension
+                    ? SortResult(
+                        sorted: pkgs.sorted {
+                            ($0.id, $0.installPath?.path ?? "") < ($1.id, $1.installPath?.path ?? "")
+                        },
+                        cyclePackages: []
+                    )
+                    : topologicalSort(pkgs)
                 let header = qualifiedSectionHeader(for: manager, qualifier: qualifier)
-                out.append(shellGroupEndMarker)
                 out.append("")
                 out.append(header)
-                out.append(shellGroupStartMarker(label: Self.groupLabel(fromHeader: header)))
                 appendCommandLines(
                     sorted: sorted.sorted,
                     cyclePackages: sorted.cyclePackages,
                     strategy: strategy,
                     trash: trash,
+                    group: shellGroupLabel(fromHeader: header),
                     to: &out
                 )
             }
@@ -295,15 +320,14 @@ public struct ScriptGenerator: Sendable {
                 )
                 : topologicalSort(packages)
             let header = sectionHeader(for: manager)
-            out.append(shellGroupEndMarker)
             out.append("")
             out.append(header)
-            out.append(shellGroupStartMarker(label: Self.groupLabel(fromHeader: header)))
             appendCommandLines(
                 sorted: sorted.sorted,
                 cyclePackages: sorted.cyclePackages,
                 strategy: strategy,
                 trash: trash,
+                group: shellGroupLabel(fromHeader: header),
                 to: &out
             )
         }
@@ -314,16 +338,21 @@ public struct ScriptGenerator: Sendable {
         cyclePackages: [Package],
         strategy: RemovalStrategy,
         trash: TrashPlan,
+        group: String,
         to out: inout [String]
     ) {
-        for pkg in sorted {
-            appendSinglePackageLines(for: pkg, strategy: strategy, trash: trash, to: &out)
+        // Two rows can come down to one command, such as two leftover version folders of
+        // the same editor extension. The second run would only report a false failure.
+        var emitted: Set<[String]> = []
+        func append(_ pkg: Package) {
+            var lines: [String] = []
+            appendSinglePackageLines(for: pkg, strategy: strategy, trash: trash, group: group, to: &lines)
+            if emitted.insert(lines).inserted { out.append(contentsOf: lines) }
         }
+        sorted.forEach(append)
         if !cyclePackages.isEmpty {
             out.append("# WARNING: dependency cycle detected")
-            for pkg in cyclePackages {
-                appendSinglePackageLines(for: pkg, strategy: strategy, trash: trash, to: &out)
-            }
+            cyclePackages.forEach(append)
         }
     }
 
@@ -331,16 +360,19 @@ public struct ScriptGenerator: Sendable {
         for pkg: Package,
         strategy: RemovalStrategy,
         trash: TrashPlan,
+        group: String,
         to out: inout [String]
     ) {
+        let label = "\(group): \(pkg.name)"
+        let notRemoved = shellNoticeLine("Not removed: \(pkg.name) (\(group)). The script has a note about it.")
         if pkg.manager == .mas {
+            out.append(notRemoved)
             out.append("# \(shellCommentText(pkg.name)): mas does not support CLI uninstall; remove the .app manually from /Applications")
             return
         }
 
         if strategy == .trash, let cmd = trashCommand(for: pkg, trash: trash) {
-            out.append(shellEchoLine(for: cmd))
-            out.append(cmd)
+            out.append(contentsOf: shellStepLines(command: cmd, label: label))
             return
         }
 
@@ -351,10 +383,10 @@ public struct ScriptGenerator: Sendable {
             if pkg.isBrokenAgentSkillLink {
                 let linkPath = Self.agentSkillLinkPath(for: pkg)
                 let cmd = "rm \(shellArgument(linkPath))"
-                out.append(shellEchoLine(for: cmd))
-                out.append(cmd)
+                out.append(contentsOf: shellStepLines(command: cmd, label: label))
                 return
             }
+            out.append(notRemoved)
             let bar = "# " + String(repeating: "=", count: 40)
             out.append(bar)
             out.append("# WARNING: agent skills have no package-manager backup. Removing")
@@ -366,17 +398,18 @@ public struct ScriptGenerator: Sendable {
         }
 
         if pkg.name.hasPrefix("-") {
+            out.append(notRemoved)
             out.append("# \(shellCommentText(pkg.name)): this name starts with \"-\", so a command would read it as an option. Not removed; remove it by hand if you're sure.")
             return
         }
 
         let cmd = renderCommand(for: pkg)
         if cmd.hasPrefix("#") {
+            out.append(notRemoved)
             out.append(cmd)
             return
         }
-        out.append(shellEchoLine(for: cmd))
-        out.append(cmd)
+        out.append(contentsOf: shellStepLines(command: cmd, label: label))
 
         // For casks, list artifact paths the user may want to clean up manually.
         if pkg.manager == .brewCask, let paths = pkg.artifactPaths, !paths.isEmpty {
@@ -404,7 +437,7 @@ public struct ScriptGenerator: Sendable {
     /// `~/.Trash` so a same-named item already in the Trash is never clobbered.
     private func trashCommand(for pkg: Package, trash: TrashPlan) -> String? {
         guard let source = Self.trashSource(for: pkg),
-              let name = trash.names[pkg.id] else { return nil }
+              let name = trash.names[source] else { return nil }
         return "mv \(shellArgument(source)) \(trash.root)/\(shellArgument(name))"
     }
 
@@ -469,8 +502,11 @@ public struct ScriptGenerator: Sendable {
         case .npm:
             // Bare `npm` resolves via PATH, which silently targets the wrong Node
             // install when the same package exists under several. See ManagerBinaryResolver.
-            let npm = ManagerBinaryResolver.npm(forQualifier: pkg.qualifier)
-            return "\(shellArgument(npm)) uninstall -g \(name)"
+            return ManagerBinaryResolver.npmGlobalCommand(
+                "uninstall",
+                target: Self.npmGlobalName(for: pkg),
+                qualifier: pkg.qualifier
+            )
         case .pipx:
             let environment = PipxEnvironmentIdentity.environmentName(from: pkg.qualifier)
                 ?? pkg.name
@@ -489,7 +525,9 @@ public struct ScriptGenerator: Sendable {
             return "cargo uninstall \(name)"
         case .gem:
             let gem = ManagerBinaryResolver.gem(forQualifier: pkg.qualifier)
-            let versionTarget = "\(name) -v \(shellArgument(pkg.version))"
+            // `-x` answers the "Remove executables?" question that would stop the script.
+            // The question about gems that still need this one is left in place.
+            let versionTarget = "\(name) -v \(shellArgument(pkg.version)) -x"
             if let installDir = gem.installDir {
                 return "\(shellArgument(gem.binary)) uninstall \(versionTarget) --install-dir \(shellArgument(installDir))"
             }
@@ -520,7 +558,7 @@ public struct ScriptGenerator: Sendable {
                 return "# Manual review required: no editor CLI known for \(recordedRoot); "
                     + "uninstall \(shellCommentText(pkg.name)) from the editor UI"
             }
-            return "\(editor) --uninstall-extension \(name)"
+            return "\(editor) --uninstall-extension \(shellArgument(Self.editorExtensionID(for: pkg)))"
         }
     }
 
@@ -533,12 +571,34 @@ public struct ScriptGenerator: Sendable {
         return nil
     }
 
-    /// `# === Homebrew Formulae ===` → `Homebrew Formulae`.
-    static func groupLabel(fromHeader header: String) -> String {
-        var label = header
-        if label.hasPrefix("# === ") { label.removeFirst("# === ".count) }
-        if label.hasSuffix(" ===") { label.removeLast(" ===".count) }
-        return label
+    /// The full `publisher.name` an editor's command line asks for.
+    ///
+    /// Editors refuse the bare name. The folder is always called
+    /// `publisher.name-version`, sometimes with a platform at the end, so the publisher
+    /// is read from there when `name` doesn't already have it.
+    static func editorExtensionID(for pkg: Package) -> String {
+        guard let folder = pkg.installPath?.lastPathComponent,
+              let version = folder.range(of: "-\(pkg.version)", options: .backwards)
+                ?? folder.range(of: #"-[0-9]+\.[0-9]+"#, options: .regularExpression)
+        else { return pkg.name }
+        let id = String(folder[..<version.lowerBound])
+        let matches = id.lowercased() == pkg.name.lowercased()
+            || (id.lowercased().hasSuffix("." + pkg.name.lowercased()) && !id.hasPrefix("."))
+        return matches ? id : pkg.name
+    }
+
+    /// The name npm knows a global package by: its folder under `node_modules`. For a
+    /// package installed under another name (`npm i -g ts4@npm:typescript@4`), the name
+    /// inside its `package.json` belongs to a different global package.
+    static func npmGlobalName(for pkg: Package) -> String {
+        guard let root = pkg.qualifier, !root.isEmpty, let path = pkg.installPath?.path,
+              path.hasPrefix(root + "/") else { return pkg.name }
+        let folder = path.dropFirst(root.count + 1).split(separator: "/", omittingEmptySubsequences: false)
+        let isGlobalName = folder.count == 1 || (folder.count == 2 && folder[0].hasPrefix("@"))
+        guard isGlobalName, folder.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasPrefix("-") }) else {
+            return pkg.name
+        }
+        return folder.joined(separator: "/")
     }
 
     /// Homebrew's Python formulae are marked EXTERNALLY-MANAGED (PEP 668), so
@@ -818,7 +878,8 @@ enum PipxEnvironmentIdentity {
 struct TrashPlan {
     /// Already shell-quoted, for example `"$HOME/.Trash/installory-1710000000"`.
     let root: String
-    /// Destination name per package id.
+    /// Destination name per source path. Not per package id: rows saved by older
+    /// versions can share an id while pointing at different folders.
     let names: [String: String]
 
     init(root: String, packages: [Package]) {
@@ -826,16 +887,17 @@ struct TrashPlan {
         var used: Set<String> = []
         var names: [String: String] = [:]
         for package in packages {
-            guard let source = ScriptGenerator.trashSource(for: package) else { continue }
+            guard let source = ScriptGenerator.trashSource(for: package), names[source] == nil else { continue }
             let base = Self.safeName(URL(fileURLWithPath: source).lastPathComponent)
             var candidate = base
             var counter = 2
-            while used.contains(candidate) {
+            // Lowercased, because macOS disks usually treat `Foo` and `foo` as one name.
+            while used.contains(candidate.lowercased()) {
                 candidate = "\(base)-\(counter)"
                 counter += 1
             }
-            used.insert(candidate)
-            names[package.id] = candidate
+            used.insert(candidate.lowercased())
+            names[source] = candidate
         }
         self.names = names
     }

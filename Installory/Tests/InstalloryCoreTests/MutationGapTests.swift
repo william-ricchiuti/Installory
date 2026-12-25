@@ -137,8 +137,8 @@ struct MutationGapShellTests {
         #expect(!text.unicodeScalars.contains { CharacterSet.controlCharacters.union(.newlines).contains($0) })
     }
 
-    @Test("a failed step stops its group, is named at the end, and fails the script")
-    func failingGroupIsReported() throws {
+    @Test("a failed step is named at the end and fails the script; the others still run")
+    func failingStepIsReported() throws {
         let bin = FileManager.default.temporaryDirectory.appendingPathComponent("bin-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: bin) }
@@ -150,9 +150,9 @@ struct MutationGapShellTests {
         let script = ScriptGenerator().generate(packages: [pkg(.brew, "aaa"), pkg(.brew, "bbb"), pkg(.cargo, "ccc")]).scriptText
         let (status, output) = try run("/bin/bash", script, ["PATH": bin.path + ":/usr/bin:/bin"])
         #expect(status == 1)
-        #expect(!output.contains("RAN brew uninstall bbb"))
+        #expect(output.contains("RAN brew uninstall bbb"))
         #expect(output.contains("RAN cargo uninstall ccc"))
-        #expect(output.contains("Stopped with an error in: Homebrew Formulae"))
+        #expect(output.contains("These steps failed:\n  Homebrew Formulae: aaa\n"))
         #expect(!output.contains("Done."))
     }
 }
@@ -177,8 +177,8 @@ struct MutationGapScriptTests {
     @Test("commands are exactly these, with no extra flags")
     func exactCommands() {
         let g = ScriptGenerator()
-        #expect(g.removalCommand(for: pkg(.brew, "jq")) == "brew uninstall jq")
-        #expect(g.removalCommand(for: pkg(.brewCask, "iina")) == "brew uninstall --cask iina")
+        #expect(g.removalCommand(for: pkg(.brew, "jq")) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall jq")
+        #expect(g.removalCommand(for: pkg(.brewCask, "iina")) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --cask iina")
         #expect(g.removalCommand(for: pkg(.cargo, "bat")) == "cargo uninstall bat")
     }
 

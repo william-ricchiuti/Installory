@@ -26,18 +26,18 @@ struct ReinstallScriptGeneratorTests {
 
     // MARK: - Header
 
-    @Test func scriptHasShebangAndSafetyFlags() {
+    @Test func scriptHasShebangAndFailureList() {
         let result = generator.generate(missing: [makeMissing(manager: .brew, name: "ffmpeg")])
         let script = result.scriptText
         #expect(script.hasPrefix("#!/usr/bin/env bash\n"))
-        #expect(script.contains("set -euo pipefail"))
+        #expect(script.contains("failed=()"))
     }
 
     @Test func emptyMissingListProducesHeaderOnly() {
         let result = generator.generate(missing: [])
         let script = result.scriptText
         #expect(script.hasPrefix("#!/usr/bin/env bash\n"))
-        #expect(script.contains("set -euo pipefail"))
+        #expect(script.contains("failed=()"))
         #expect(!script.contains("brew install"))
         #expect(!script.contains("pip install"))
         #expect(!script.contains("# ==="))
@@ -445,8 +445,8 @@ struct ReinstallScriptGeneratorQualifierTests {
         let commands = commandLines(script, containing: "install -g typescript@5.4.5")
         #expect(commands.count == 2)
         #expect(Set(commands).count == 2)
-        #expect(commands.contains("/Users/w/.nvm/versions/node/v18.19.1/bin/npm install -g typescript@5.4.5"))
-        #expect(commands.contains("/Users/w/.nvm/versions/node/v20.11.0/bin/npm install -g typescript@5.4.5"))
+        #expect(commands.contains("PATH=/Users/w/.nvm/versions/node/v18.19.1/bin:\"$PATH\" /Users/w/.nvm/versions/node/v18.19.1/bin/npm install -g typescript@5.4.5 --prefix /Users/w/.nvm/versions/node/v18.19.1"))
+        #expect(commands.contains("PATH=/Users/w/.nvm/versions/node/v20.11.0/bin:\"$PATH\" /Users/w/.nvm/versions/node/v20.11.0/bin/npm install -g typescript@5.4.5 --prefix /Users/w/.nvm/versions/node/v20.11.0"))
     }
 
     @Test("CORE-03: gem reinstall targets each Ruby install separately")
@@ -459,8 +459,8 @@ struct ReinstallScriptGeneratorQualifierTests {
         let commands = commandLines(script, containing: "install bundler -v 2.5.7")
         #expect(commands.count == 2)
         #expect(Set(commands).count == 2)
-        #expect(commands.contains("/Users/w/.rbenv/versions/3.1.4/bin/gem install bundler -v 2.5.7"))
-        #expect(commands.contains("/Users/w/.rbenv/versions/3.2.2/bin/gem install bundler -v 2.5.7"))
+        #expect(commands.contains("/Users/w/.rbenv/versions/3.1.4/bin/gem install bundler -v 2.5.7 --install-dir /Users/w/.rbenv/versions/3.1.4/lib/ruby/gems/3.1.0"))
+        #expect(commands.contains("/Users/w/.rbenv/versions/3.2.2/bin/gem install bundler -v 2.5.7 --install-dir /Users/w/.rbenv/versions/3.2.2/lib/ruby/gems/3.2.0"))
     }
 
     @Test("CORE-03: gem reinstall without a colocated client is scoped with --install-dir")
@@ -498,19 +498,66 @@ struct ReinstallScriptGeneratorQualifierTests {
     @Test("B-02: editor extension under VS Code reinstalls via the code CLI")
     func editorExtensionVSCodeReinstallsViaCodeCLI() {
         let script = generator.generate(missing: [
-            makeMissing(manager: .editorExtension, name: "prettier-vscode", qualifier: "/Users/x/.vscode/extensions"),
+            makeMissing(manager: .editorExtension, name: "esbenp.prettier-vscode", qualifier: "/Users/x/.vscode/extensions"),
         ]).scriptText
 
-        #expect(script.contains("code --install-extension prettier-vscode"))
+        #expect(script.contains("code --install-extension esbenp.prettier-vscode"))
     }
 
     @Test("B-02: editor extension under Cursor reinstalls via the cursor CLI")
     func editorExtensionCursorReinstallsViaCursorCLI() {
         let script = generator.generate(missing: [
-            makeMissing(manager: .editorExtension, name: "python", qualifier: "/Users/x/.cursor/extensions"),
+            makeMissing(manager: .editorExtension, name: "ms-python.python", qualifier: "/Users/x/.cursor/extensions"),
         ]).scriptText
 
-        #expect(script.contains("cursor --install-extension python"))
+        #expect(script.contains("cursor --install-extension ms-python.python"))
+    }
+
+    @Test("an extension recorded without its publisher gets a note, not a command that must fail")
+    func editorExtensionWithoutPublisher() {
+        let script = generator.generate(missing: [
+            makeMissing(manager: .editorExtension, name: "python", qualifier: "/Users/x/.vscode/extensions"),
+        ]).scriptText
+
+        #expect(!script.contains("--install-extension"))
+        #expect(script.contains("Not restored: python"))
+    }
+
+    private func lines(of script: String) -> [String] { script.components(separatedBy: "\n") }
+
+    @Test("undo asks for the extension's full publisher.name", arguments: [
+        ("prettier-vscode", "esbenp.prettier-vscode-1.0.0", "esbenp.prettier-vscode"),
+        ("esbenp.prettier-vscode", "esbenp.prettier-vscode-1.0.0", "esbenp.prettier-vscode"),
+        ("python", "ms-python.python-1.0.0-darwin-arm64", "ms-python.python"),
+        ("python", "ms-python.python-2026.4.1", "ms-python.python"),
+        ("Go", "golang.go-1.0.0", "golang.go"),
+    ])
+    func editorExtensionID(name: String, folder: String, id: String) {
+        let root = "/Users/x/.vscode/extensions"
+        let row = Package(
+            id: "x", manager: .editorExtension, qualifier: root, name: name, version: "1.0.0",
+            installPath: URL(fileURLWithPath: "\(root)/\(folder)"), installedAt: nil, installedAtConfidence: .unknown,
+            sizeBytes: nil, isExplicit: true, isReadOnly: false, dependencies: [], lastSeen: Date()
+        )
+        #expect(ScriptGenerator().removalCommand(for: row) == "code --uninstall-extension \(id)")
+        #expect(lines(of: generator.generate(removing: [row]).scriptText).contains("code --install-extension \(id)"))
+    }
+
+    @Test("a setup from another Mac never uses that Mac's folders")
+    func anotherMacUsesAmbientTools() {
+        let script = generator.generate(missing: [
+            makeMissing(manager: .npm, name: "eslint", version: "9.0.0", qualifier: "/Users/alice/.nvm/versions/node/v20.1.0/lib/node_modules"),
+            makeMissing(manager: .npm, name: "eslint", version: "9.0.0", qualifier: "/usr/local/lib/node_modules"),
+            makeMissing(manager: .pip, name: "black", version: "24.1.0", qualifier: "/Users/alice/.pyenv/versions/3.12.1/bin/python3.12"),
+            makeMissing(manager: .gem, name: "rake", version: "13.0.0", qualifier: "/Users/alice/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0/specifications"),
+        ], onAnotherMac: true).scriptText
+
+        let all = lines(of: script)
+        #expect(all.filter { $0 == "npm install -g eslint@9.0.0" }.count == 1)
+        #expect(all.contains("python3 -m pip install black==24.1.0"))
+        #expect(all.contains("gem install rake -v 13.0.0"))
+        #expect(!script.contains("/Users/alice"))
+        #expect(!script.contains("/usr/local"))
     }
 
     @Test("B-02: agent CLI reinstall is a manual-review comment, never a command")
