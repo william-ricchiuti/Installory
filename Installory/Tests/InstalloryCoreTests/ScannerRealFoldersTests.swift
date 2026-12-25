@@ -12,9 +12,12 @@ struct ScannerRealFoldersTests {
         let url: URL
 
         init() throws {
-            base = FileManager.default.temporaryDirectory
+            // Not the temporary folder: on a Mac that is /var/folders, a link to
+            // /private/var, and the same file then has two spellings.
+            base = try FileManager.default
+                .url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 .resolvingSymlinksInPath()
-                .appendingPathComponent("installory-\(UUID().uuidString)")
+                .appendingPathComponent("installory-tests-\(UUID().uuidString)")
             url = base.appendingPathComponent("home")
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         }
@@ -251,17 +254,24 @@ struct ScannerRealFoldersTests {
             { [url = home.url] in GemScanner(directoryAccess: $0, homeDirectory: url, environment: .empty) },
         ]
         try home.write(".claude/settings.json")
+        // The Mac that runs the test has gems of its own outside this home.
+        func inHome(_ packages: [Package]) -> [Package] {
+            packages.filter { package in
+                let place = package.qualifier ?? ""
+                return !["/opt/homebrew/", "/usr/local/", "/Library/", "/System/"].contains { place.hasPrefix($0) }
+            }
+        }
         var before: [[Package]] = []
-        for make in makers { before.append(try await make(SystemDirectoryAccessProvider()).scan()) }
+        for make in makers { before.append(inHome(try await make(SystemDirectoryAccessProvider()).scan())) }
         #expect(before.allSatisfy { !$0.isEmpty })
 
         for folder in [".agents", ".vscode", ".cargo", ".gem", ".claude"] { try home.remove(folder) }
         let refused = RefusingProvider(refused: [home.url])
         for (make, packages) in zip(makers, before) {
             let unknown = await rescan(make(refused), lastKnown: packages, directoryAccess: refused)
-            #expect(unknown.packages == packages, "kept while home can't be read")
+            #expect(inHome(unknown.packages) == packages, "kept while home can't be read")
             let gone = await rescan(make(SystemDirectoryAccessProvider()), lastKnown: packages)
-            #expect(gone.packages.isEmpty, "\(packages.map(\.id)) status \(String(describing: gone.status))")
+            #expect(inHome(gone.packages).isEmpty, "\(packages.map(\.id)) status \(String(describing: gone.status))")
         }
     }
 

@@ -199,13 +199,15 @@ struct KeyRowCoverageTests {
 
 @Suite("Redaction stays fast on long input")
 struct RedactionPerformanceTests {
-    @Test("a 200 KB single-line command redacts in well under a second")
+    @Test("the time to redact a 200 KB single-line command stays in step with its length")
     func longLine() {
         let filler = String(repeating: "curl docker login mysql sshpass --user a ", count: 5_000)
         let start = Date()
         let output = AgentConfigSecretMasker.redactCommand(filler + "TOKEN=abcdefghijkl", maximumLength: .max)
         let elapsed = Date().timeIntervalSince(start)
         #expect(output.hasSuffix("TOKEN=••••"))
-        #expect(elapsed < 1.0, "took \(elapsed) s")
+        // About a second on a GitHub Mac. A rule that re-reads the text from every
+        // position would need minutes, so the limit leaves room for a slow machine.
+        #expect(elapsed < 5.0, "took \(elapsed) s")
     }
 }
