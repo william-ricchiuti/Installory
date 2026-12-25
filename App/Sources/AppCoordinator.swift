@@ -378,6 +378,12 @@ final class AppCoordinator {
         !isDemoMode && provenanceCollection && !provenanceAccessGranted
     }
 
+    /// The saved results are still being opened, so an empty list says nothing
+    /// yet. Takes longest on the first launch after an update.
+    var isOpeningSavedResults: Bool {
+        !isDemoMode && !hasHydratedPersistedState
+    }
+
     /// Install history is on but hasn't been read yet, so a missing trace says
     /// nothing about a package. False once a collection has finished.
     var installHistoryNotReadYet: Bool {
@@ -1065,6 +1071,18 @@ final class AppCoordinator {
         guard Self.noteDraft(draft, differsFrom: note(for: packageID)) else { return false }
         setNote(draft, for: packageID)
         return true
+    }
+
+    /// What the note field should hold when the saved note changes under it, as
+    /// happens when notes could only be read after a refresh. An untouched field
+    /// follows the saved note, because an empty one would otherwise erase it
+    /// when it closes. Text typed meanwhile is added to the saved note.
+    static func noteDraft(_ draft: String, savedNoteChangedFrom old: String, to new: String) -> String {
+        if draft == old { return new }
+        guard storedNote(from: old) == nil, storedNote(from: new) != nil,
+              storedNote(from: draft) != nil, draft != new
+        else { return draft }
+        return new + "\n" + draft
     }
 
     private static func noteDraft(_ draft: String, differsFrom note: String?) -> Bool {

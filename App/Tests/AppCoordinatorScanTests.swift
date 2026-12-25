@@ -459,6 +459,34 @@ struct AppCoordinatorScanTests {
         #expect(await waitForNote("keep: used by backup job", id: ffmpeg.id, in: store))
     }
 
+    @Test("An open note field picks up a note that could only be read later")
+    func openNoteFieldFollowsTheSavedNote() {
+        func draft(_ draft: String, from old: String, to new: String) -> String {
+            AppCoordinator.noteDraft(draft, savedNoteChangedFrom: old, to: new)
+        }
+        // Untouched: closing the field must not write its old, empty text.
+        #expect(draft("", from: "", to: "keep") == "keep")
+        // Typed meanwhile: neither text is lost.
+        #expect(draft("mine", from: "", to: "keep") == "keep\nmine")
+        // Save Note itself, and edits to a note that was already there.
+        #expect(draft("mine", from: "", to: "mine") == "mine")
+        #expect(draft("mine 2", from: "mine", to: "mine 1") == "mine 2")
+        #expect(draft("mine", from: "keep", to: "") == "mine")
+    }
+
+    @Test("An empty list is only called empty once the saved results are open")
+    func savedResultsAreOpenedFirst() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = AppCoordinator(dataDirectoryOverride: directory)
+        #expect(coordinator.isOpeningSavedResults)
+        coordinator.enterDemoMode()
+        #expect(!coordinator.isOpeningSavedResults)
+        coordinator.exitDemoMode()
+        await coordinator.hydratePersistedState()
+        #expect(!coordinator.isOpeningSavedResults)
+    }
+
     @Test("Quick changes are saved in order")
     func annotationSavesKeepTheirOrder() async throws {
         let directory = try temporaryDirectory()

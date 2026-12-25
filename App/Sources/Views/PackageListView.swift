@@ -168,7 +168,10 @@ struct PackageListView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if coordinator.isScanning {
+        if coordinator.isOpeningSavedResults, !coordinator.isScanning {
+            ProgressView("Opening your saved results\u{2026}")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if coordinator.isScanning {
             VStack(spacing: 12) {
                 ProgressView()
                 Text(scanningStatusText)

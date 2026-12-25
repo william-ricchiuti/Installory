@@ -40,6 +40,10 @@ struct PackageDetailView: View {
                 noteDraft = coordinator.note(for: package.id) ?? ""
             }
         }
+        .onChange(of: coordinator.note(for: package.id) ?? "") { old, new in
+            guard noteLoaded else { return }
+            noteDraft = AppCoordinator.noteDraft(noteDraft, savedNoteChangedFrom: old, to: new)
+        }
         // Checked again when a folder is allowed or removed, or a scan ends.
         .task(id: installPathCheckKey) {
             if let installPath = package.installPath {
@@ -236,7 +240,7 @@ struct PackageDetailView: View {
             // An MCP server or a hook may start it.
             let aiToolUse = coordinator.programsInUse.reason(for: package)
             if let aiToolUse {
-                Text("\(aiToolUse).")
+                Text(verbatim: "\(aiToolUse).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
