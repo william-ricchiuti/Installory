@@ -125,15 +125,19 @@ build_code_index() {
                         if (substr(rest, 1, 2) == "\"\"") { multi[top] = 1; rest = substr(rest, 3) }
                     }
                 }
-                # A one-line string cannot continue on the next line.
+                # A one-line string cannot continue on the next line. If one
+                # seems to, its quote was something else, such as part of a
+                # regex literal, and the rest of the line was not checked.
+                if (top > 0 && kind[top] == "S" && !multi[top]) print "UNREADABLE\t" FILENAME ":" FNR
                 while (top > 0 && kind[top] == "S" && !multi[top]) top--
+                gsub(/ +\. +/, ".", code)
                 sub(/^ +/, "", code)
                 sub(/ +$/, "", code)
                 if (code != "") print FILENAME "\t" FNR "\t" code
             }
             END { finish() }' >"$CODE_INDEX"
     unreadable="$(grep '^UNREADABLE' "$CODE_INDEX" || true)"
-    [ -z "$unreadable" ] || fail "These files end inside a comment or a string, so they can't be checked:
+    [ -z "$unreadable" ] || fail "A comment or a string doesn't end here, so the code can't be checked (write a quote in a regex literal as \\x22):
 $unreadable"
     [ -s "$CODE_INDEX" ] || fail "No production Swift source found"
 }
@@ -316,6 +320,11 @@ other_code="$(find "${SOURCE_DIRS[@]}" -type f \( -name '*.m' -o -name '*.mm' -o
 [ -z "$other_code" ] || fail "Production code must be Swift:
 $other_code"
 
+# find doesn't follow links, but Xcode does, so linked code would go unchecked.
+linked_code="$(find "${SOURCE_DIRS[@]}" -type l)"
+[ -z "$linked_code" ] || fail "Production source directories must not contain links:
+$linked_code"
+
 build_code_index
 
 # Start of a name: not the middle of a longer one, and for plain C functions
@@ -331,15 +340,15 @@ reject_swift_pattern \
     "(^|[^[:alnum:]_.])(Foundation\\.)?Process$END"
 reject_swift_pattern \
     "Subprocess, automation or dynamic-loading API" \
-    "$NAME(posix_spawnp?|NSTask|NSUserScriptTask|NSUserUnixTask|NSUserAppleScriptTask|NSUserAutomatorTask|NSAppleScript|OSAScript|NSXPCConnection|xpc_connection_create[a-z_]*|SMAppService|SMLoginItemSetEnabled|popen|dlopen|dlsym|NSClassFromString|NSSelectorFromString|objc_getClass|objc_lookUpClass|objc_msgSend|_silgen_name|_extern)$END|$C_FUNCTION(fork|vfork|execv|execve|execvp|execvP|execl|execle|execlp|system)[[:space:]]*\\("
+    "$NAME(posix_spawnp?|NSTask|NSUserScriptTask|NSUserUnixTask|NSUserAppleScriptTask|NSUserAutomatorTask|NSAppleScript|OSAScript|NSXPCConnection|xpc_connection_create[a-z_]*|SMAppService|SMLoginItemSetEnabled|popen|dlopen|dlsym|NSClassFromString|NSSelectorFromString|objc_getClass|objc_lookUpClass|objc_msgSend|_silgen_name|_extern|NSAppleEventDescriptor|AESend[A-Za-z]*|LSOpen[A-Za-z]*|JSContext|JSEvaluateScript|forceTerminate)$END|$C_FUNCTION(fork|vfork|execv|execve|execvp|execvP|execl|execle|execlp|system|kill|killpg)[[:space:]]*\\("
 
 # --- No networking ---------------------------------------------------------
 reject_swift_pattern \
     "Networking API usage" \
-    "$NAME(URLSession|URLRequest|URLProtocol|NWConnection|NWListener|NWBrowser|NWPathMonitor|NWParameters|NWEndpoint|NWProtocol[A-Za-z]*|nw_[a-z_]+|CFNetwork|CFStream[A-Za-z]*|CFSocket[A-Za-z]*|NSURLConnection|WKWebView|SFSafariViewController|AsyncImage|AVPlayer|AVURLAsset|NSUbiquitousKeyValueStore|NSSharingService|getaddrinfo|gethostbyname)$END|${NAME}import[[:space:]]+((class|struct|enum|protocol|func|var|let|typealias)[[:space:]]+)?(Network|NetworkExtension|WebKit|SafariServices|CFNetwork|CloudKit|MultipeerConnectivity|OSAKit|ServiceManagement|AVKit|AVFoundation|GameKit)$END|$C_FUNCTION(socket)[[:space:]]*\\(|${NAME}Darwin\\.connect[[:space:]]*\\("
+    "$NAME(URLSession|URLRequest|URLProtocol|NWConnection|NWListener|NWBrowser|NWPathMonitor|NWParameters|NWEndpoint|NWProtocol[A-Za-z]*|nw_[a-z_]+|CFNetwork|CFStream[A-Za-z]*|CFSocket[A-Za-z]*|NSURLConnection|WKWebView|SFSafariViewController|AsyncImage|AVPlayer|AVURLAsset|NSUbiquitousKeyValueStore|NSSharingService|getaddrinfo|gethostbyname)$END|${NAME}import[[:space:]]+((class|struct|enum|protocol|func|var|let|typealias)[[:space:]]+)?(Network|NetworkExtension|WebKit|SafariServices|CFNetwork|CloudKit|MultipeerConnectivity|OSAKit|ServiceManagement|AVKit|AVFoundation|GameKit|MapKit|JavaScriptCore|Carbon)$END|$C_FUNCTION(socket)[[:space:]]*\\(|${NAME}Darwin\\.connect[[:space:]]*\\("
 reject_swift_pattern \
     "Reading a URL that could be a web address (read files through DirectoryAccessProvider)" \
-    "$NAME(Data|NSData|String|NSString|NSImage|NSDictionary|NSArray|XMLParser|InputStream)(\\.init)?\\([[:space:]]*(contentsOf|url):|await[^;{]*\\.(lines|resourceBytes)$END" \
+    "$NAME(Data|NSData|String|NSString|NSImage|NSDictionary|NSArray|NSAttributedString|AttributedString|XMLParser|InputStream)(\\.init)?[[:space:]]*\\([[:space:]]*(contentsOf|url|byReferencing)[[:space:]]*:|(^|[^[:alnum:]_)>.])\\.init[[:space:]]*\\([[:space:]]*contentsOf[[:space:]]*:|await[^;{]*\\.(lines|resourceBytes)$END" \
     "${READ_ALLOWED_FILES[@]}"
 # Only a method called directly on NSWorkspace.shared can be checked, so
 # storing it under another name is refused too.
@@ -350,15 +359,15 @@ reject_swift_pattern \
 # --- Read-only ---------------------------------------------------------------
 reject_swift_pattern \
     "File deletion, moves or attribute changes" \
-    "$NAME(removeItem|trashItem|copyItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink|setAttributes|setResourceValues?|createFile|unlink|rmdir)[[:space:]]*\\(|\\([[:space:]]*for(Writing|Updating)(To|AtPath)?:|$NAME(NSFileCoordinator|FileWrapper|OutputStream|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)$END|$C_FUNCTION(fopen|freopen|rename|renamex_np|ftruncate|copyfile|clonefile|chmod|fchmod|chown|mkdir|mkstemp|mkdtemp|symlink|unlinkat|setxattr|removexattr|utimes)[[:space:]]*\\(|${NAME}Darwin\\.(truncate|remove|link)[[:space:]]*\\("
+    "$NAME(removeItem|trashItem|copyItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink|setAttributes|setResourceValues?|createFile)$END|$NAME(unlink|rmdir)[[:space:]]*\\(|\\([[:space:]]*for(Writing|Updating)(To|AtPath)?:|$NAME(NSFileCoordinator|FileWrapper|OutputStream|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)$END|$C_FUNCTION(fopen|freopen|rename|renamex_np|ftruncate|copyfile|clonefile|chmod|fchmod|chown|mkdir|mkstemp|mkdtemp|symlink|unlinkat|setxattr|removexattr|utimes)[[:space:]]*\\(|${NAME}Darwin\\.(truncate|remove|link)[[:space:]]*\\("
 # The app may move its own damaged database aside, inside its own data folder.
 reject_swift_pattern \
     "File moves" \
-    "${NAME}moveItem[[:space:]]*\\(" \
+    "${NAME}moveItem$END" \
     Installory/Sources/InstalloryCore/Persistence/Database.swift
 reject_swift_pattern \
     "File writes outside the app's data folder and Save-panel destinations" \
-    "${NAME}createDirectory[[:space:]]*\\(|\\.write\\([[:space:]]*(to|toFile|contentsOf):" \
+    "${NAME}createDirectory$END|\\.write[[:space:]]*\\([[:space:]]*(to|toFile|contentsOf)[[:space:]]*:" \
     "${WRITE_ALLOWED_FILES[@]}"
 
 # --- Project and entitlements --------------------------------------------------
@@ -371,17 +380,32 @@ matches_pattern '^[[:space:]]*(-[[:space:]]*)?(url|github):' project.yml && \
     fail "project.yml must not add remote packages"
 [ "$(sed -n '/^packages:/,/^[^[:space:]#]/p' project.yml | grep -Ec '^[[:space:]]+path:')" -eq 1 ] || \
     fail "project.yml must declare exactly one package, the local Installory"
+
+# Everything that ends up in the app must come from the folders checked above.
+matches_pattern '(^|[[:space:]{,-])"?(include|sdk|framework|carthage|[A-Za-z]*Scripts|preActions|postActions|buildRules|buildToolPlugins|OTHER_[A-Z_]*FLAGS|SWIFT_OBJC_BRIDGING_HEADER)(\[[^]]*\])?"?:' project.yml && \
+    fail "project.yml must not add frameworks, scripts, linker flags or other project files"
+[ "$(count_pattern '^[[:space:]]*type:[[:space:]]*application[[:space:]]*$' project.yml)" -eq 1 ] && \
+    [ "$(count_pattern '(^|[[:space:]{,])type:' project.yml)" -eq "$(count_pattern '^[[:space:]]*type:[[:space:]]*(application|bundle\.(unit-test|ui-testing))[[:space:]]*$' project.yml)" ] || \
+    fail "project.yml may only build the app and its tests"
+awk '
+    /^[[:space:]]*sources:/ { inside = 1; if ($0 !~ /sources:[[:space:]]*$/) print; next }
+    inside && /^[[:space:]]*-/ { if ($0 !~ /^[[:space:]]*-[[:space:]]*App\/(Sources|Resources|Tests)[[:space:]]*$/) print; next }
+    inside && !/^[[:space:]]*(#.*)?$/ { inside = 0 }' project.yml >"$WORK_DIR/other-sources.txt"
+[ ! -s "$WORK_DIR/other-sources.txt" ] || fail "project.yml may only use App/Sources, App/Resources and App/Tests:
+$(cat "$WORK_DIR/other-sources.txt")"
 [ "$(sed 's#^[[:space:]]*//.*##' Installory/Package.swift | grep -Eo '\.package\([[:space:]]*(url|path|name|id)?' | wc -l | tr -d ' ')" -eq 1 ] || \
     fail "Installory/Package.swift must have exactly one package dependency"
 matches_pattern '\.package\(url: "https://github\.com/groue/GRDB\.swift"' Installory/Package.swift || \
     fail "The one package dependency must be GRDB"
 matches_pattern '\.(plugin|binaryTarget|systemLibrary|macro|unsafeFlags)\(' Installory/Package.swift && \
     fail "Installory/Package.swift must not add plugins, binaries, macros or unsafe flags"
+sed 's#^[[:space:]]*//.*##' Installory/Package.swift | grep -Eq '(^|[^[:alnum:]_])(path|linkerSettings)[[:space:]]*:' && \
+    fail "Installory/Package.swift must keep its code in Sources and link nothing extra"
 
 # Build settings can also grant entitlements or point at another file.
 matches_pattern 'ENABLE_(OUTGOING|INCOMING)_NETWORK|ENABLE_RESOURCE_ACCESS|ENABLE_FILE_ACCESS|ENABLE_USER_SELECTED_FILES|CODE_SIGN_ENTITLEMENTS|ENABLE_APP_SANDBOX' project.yml && \
     fail "project.yml must not set entitlements through build settings"
-[ "$(count_pattern 'ENABLE_HARDENED_RUNTIME:' project.yml)" -eq 1 ] && \
+[ "$(count_pattern 'ENABLE_HARDENED_RUNTIME' project.yml)" -eq 1 ] && \
     matches_pattern '^[[:space:]]*ENABLE_HARDENED_RUNTIME:[[:space:]]*YES[[:space:]]*$' project.yml || \
     fail "project.yml must set ENABLE_HARDENED_RUNTIME: YES, once"
 
@@ -397,7 +421,7 @@ for key in "${expected_entitlements[@]}"; do
         fail "project.yml must declare entitlement '$key: true'"
 done
 
-project_entitlement_count="$(count_pattern '^[[:space:]]*com\.apple\.security\.' project.yml)"
+project_entitlement_count="$(count_pattern '^[^#]*com\.apple\.(security|developer|private)\.' project.yml)"
 [ "${project_entitlement_count:-0}" -eq "${#expected_entitlements[@]}" ] || \
     fail "project.yml entitlement set changed: expected exactly ${#expected_entitlements[@]} approved keys"
 

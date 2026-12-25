@@ -88,6 +88,11 @@ bad 'let c = NSXPCConnection(serviceName: name)'
 bad 'try SMAppService.mainApp.register()'
 bad 'let c: AnyClass? = objc_getClass(name) as? AnyClass'
 bad 'let c = NSClassFromString(name)'
+bad 'let e = NSAppleEventDescriptor.currentProcess()'
+bad 'LSOpenCFURLRef(url as CFURL, nil)'
+bad 'let c = JSContext()'
+bad 'kill(pid, SIGTERM)'
+bad 'let mark = /"/; let p = Process()'
 
 # --- Network
 bad 'let s = URLSession.shared'
@@ -102,6 +107,11 @@ bad 'let t = try Data(
     contentsOf: remoteURL)'
 bad 'let t = try String(contentsOf: remoteURL, encoding: .utf8)'
 bad 'let i = NSImage(contentsOf: remoteURL)'
+bad 'let i = NSImage(byReferencing: remoteURL)'
+bad 'let d: Data = try .init(contentsOf: remoteURL)'
+bad 'let d = try Data (contentsOf : remoteURL)'
+bad 'let t = try NSAttributedString(url: remoteURL, options: [:], documentAttributes: nil)'
+bad 'import MapKit'
 bad 'let i = InputStream(url: remoteURL)'
 bad 'AsyncImage(url: remoteURL)'
 bad 'for try await line in remoteURL.lines {}'
@@ -119,14 +129,17 @@ bad 'NSWorkspace.shared // a note
     // another note
     .open(url)'
 bad 'let w = NSWorkspace.shared; w.open(url)'
+bad 'let w = NSWorkspace . shared; w.open(url)'
 bad 'NSWorkspace.shared.recycle([url])'
 bad '@Environment(\.openURL) var openURL'
 
 # --- Changing files
 bad 'try FileManager.default.removeItem(at: url)'
+bad 'try urls.forEach(FileManager.default.removeItem)'
 bad 'try FileManager.default.moveItem(at: url, to: other)'
 bad 'try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)'
 bad 'try data.write(to: url)'
+bad 'try data.write (to: url)'
 bad 'try data.write(
     to: url)'
 bad 'try text.write(toFile: path, atomically: true, encoding: .utf8)'
@@ -162,6 +175,7 @@ good 'let text = "a \"quoted\" Process()"'
 good 'let text = """
   system("ls"); Process()
   """'
+good 'let mark = /\x22/; let more = Lines.init(contentsOf: 3)'
 good 'let raw = #"\(Process()) "URLSession" "#'
 good 'let script = "rm -rf x; mkdir -p y; chmod +x z"'
 good 'let info = ProcessInfo.processInfo'
@@ -189,6 +203,26 @@ bad_project "another entitlements file" project.yml 's|^( *)ENABLE_HARDENED_RUNT
 bad_project "no hardened runtime" project.yml 's|ENABLE_HARDENED_RUNTIME: YES|ENABLE_HARDENED_RUNTIME: NO|'
 bad_project "a network entitlement" project.yml 's|^( *)com.apple.security.app-sandbox: true|&\
 \1com.apple.security.network.client: true|'
+bad_project "a network entitlement in quotes" project.yml 's|^( *)com.apple.security.app-sandbox: true|&\
+\1"com.apple.security.network.client": true|'
+bad_project "an iCloud entitlement" project.yml 's|^( *)com.apple.security.app-sandbox: true|&\
+\1com.apple.developer.icloud-services: true|'
+bad_project "no hardened runtime for one SDK" project.yml 's|^( *)ENABLE_HARDENED_RUNTIME: YES|&\
+\1"ENABLE_HARDENED_RUNTIME[sdk=macosx*]": NO|'
+bad_project "code from an unchecked folder" project.yml 's|^      - App/Resources|&\
+      - App/Helpers|'
+bad_project "a linked framework" project.yml 's|^        product: InstalloryCore|&\
+      - sdk: WebKit.framework|'
+bad_project "a helper program" project.yml 's|^targets:|&\
+  Helper:\
+    type: tool|'
+bad_project "a build script" project.yml 's|^    dependencies:|    postBuildScripts:\
+      - script: ls\
+&|'
+bad_project "another project file" project.yml 's|^options:|include: [other.yml]\
+&|'
+bad_project "Core code from another folder" Installory/Package.swift 's|^            name: "InstalloryCore",|&\
+            path: "Other",|'
 bad_project "no sandbox" project.yml 's|com.apple.security.app-sandbox: true|com.apple.security.app-sandbox: false|'
 bad_project "a second dependency of the Core package" Installory/Package.swift 's|^    dependencies: \[|&\
         .package(url: "https://example.com/other", from: "1.0.0"),|'
@@ -210,6 +244,11 @@ func writable(url: URL) -> Data? { try? url.bookmarkData(options: [.withSecurity
 SWIFT
 if run_check; then report "not refused: a second bookmark with write access"; fi
 reset_tree
+
+ln -s "$REPO/README.md" "$TREE/App/Sources/Linked.swift"
+count=$((count + 1))
+if run_check; then report "not refused: a linked source file"; fi
+rm "$TREE/App/Sources/Linked.swift"
 
 touch "$TREE/App/Sources/helper.m"
 count=$((count + 1))
