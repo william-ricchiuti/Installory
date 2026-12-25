@@ -118,7 +118,7 @@ struct BaselineCompareView: View {
             systemImage: "arrow.triangle.2.circlepath",
             description: Text(
                 coordinator.baselinePayload == nil
-                    ? "Import a snapshot JSON captured on another Mac to see what's different here."
+                    ? "Import a file saved with Export Inventory as JSON on another Mac to see what's different here."
                     : "This Mac matches the saved setup — no differences found."
             )
         )
@@ -155,7 +155,11 @@ struct BaselineCompareView: View {
                 } label: {
                     Label("Generate Reinstall Script", systemImage: "arrow.counterclockwise.circle")
                 }
-                .help("Generate a script that reinstalls the \(changeSet.removed.count) package(s) missing from this Mac")
+                .help(
+                    changeSet.removed.count == 1
+                        ? "Generate a script that reinstalls the 1 package missing from this Mac"
+                        : "Generate a script that reinstalls the \(changeSet.removed.count) packages missing from this Mac"
+                )
             }
             if coordinator.baselinePayload != nil {
                 Button("Clear Saved Setup", role: .destructive) {

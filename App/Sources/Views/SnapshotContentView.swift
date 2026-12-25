@@ -92,6 +92,9 @@ struct SnapshotContentView: View {
             .selectionDisabled()
 
             if activeTab == .contents {
+                if !hasMatches(in: snapshot) {
+                    noMatchesRow
+                }
                 ForEach(managers, id: \.self) { manager in
                     let pkgs = filteredPackages(
                         snapshot.payload.managers[manager] ?? [],
@@ -116,7 +119,7 @@ struct SnapshotContentView: View {
         .alert("Nothing Missing", isPresented: $showNothingMissingAlert) {
             Button("OK") {}
         } message: {
-            Text("Everything in this snapshot is still installed.")
+            Text("Everything in this snapshot was still installed at your last scan. Refresh if you just removed something.")
         }
         .sheet(isPresented: $showRestoreChecklist) {
             RestoreChecklistSheet(snapshot: snapshot, missingPackages: missingPackages)
@@ -127,14 +130,15 @@ struct SnapshotContentView: View {
 
     @ViewBuilder
     private func changesSections(_ snapshot: Snapshot) -> some View {
-        let changes = snapshotChanges(from: snapshot, to: coordinator.packages)
+        let allChanges = reportedChanges(since: snapshot)
+        let changes = filteredChanges(allChanges)
 
-        if changes.isEmpty {
+        if allChanges.isEmpty {
             Section {
                 HStack {
                     Image(systemName: "checkmark.circle")
                         .foregroundStyle(.green)
-                    Text("No changes since this snapshot.")
+                    Text("No changes since this snapshot, as of your last scan.")
                         .foregroundStyle(.secondary)
                 }
                 .font(.callout)
@@ -142,9 +146,13 @@ struct SnapshotContentView: View {
             .selectionDisabled()
         } else {
             Section {
-                changesSummaryRow(snapshot: snapshot, changes: changes)
+                changesSummaryRow(snapshot: snapshot, changes: allChanges)
             }
             .selectionDisabled()
+
+            if changes.isEmpty {
+                noMatchesRow
+            }
 
             if !changes.added.isEmpty {
                 Section("Added (\(changes.added.count))") {
@@ -170,6 +178,49 @@ struct SnapshotContentView: View {
                 }
             }
         }
+    }
+
+    /// A snapshot saved before a cleanup holds only the packages being removed,
+    /// so everything else on the Mac would look newly added. Leave those out.
+    private func reportedChanges(since snapshot: Snapshot) -> SnapshotChangeSet {
+        let changes = snapshotChanges(from: snapshot, to: coordinator.packages)
+        switch snapshot.reason {
+        case .preCleanup, .preUninstall:
+            return SnapshotChangeSet(
+                added: [],
+                removed: changes.removed,
+                versionChanged: changes.versionChanged
+            )
+        case .manual, .autoFirstScan:
+            return changes
+        }
+    }
+
+    private func filteredChanges(_ changes: SnapshotChangeSet) -> SnapshotChangeSet {
+        guard !searchQuery.isEmpty else { return changes }
+        return SnapshotChangeSet(
+            added: changes.added.filter { matchesSearch($0.name) },
+            removed: changes.removed.filter { matchesSearch($0.package.name) },
+            versionChanged: changes.versionChanged.filter { matchesSearch($0.name) }
+        )
+    }
+
+    private func matchesSearch(_ name: String) -> Bool {
+        name.localizedCaseInsensitiveContains(searchQuery)
+    }
+
+    private func hasMatches(in snapshot: Snapshot) -> Bool {
+        guard !searchQuery.isEmpty else { return true }
+        return snapshot.payload.managers.values.contains { packages in
+            packages.contains { matchesSearch($0.name) }
+        }
+    }
+
+    private var noMatchesRow: some View {
+        Text("No packages match \u{201C}\(searchQuery)\u{201D}.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .selectionDisabled()
     }
 
     private func changesSummaryRow(snapshot: Snapshot, changes: SnapshotChangeSet) -> some View {
@@ -218,7 +269,7 @@ struct SnapshotContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(coordinator.isScanning)
-                .help("Diff this snapshot against the current inventory and generate a reinstall script")
+                .help("Compare this snapshot with your last scan and make a reinstall script for what is missing")
                 Button {
                     coordinator.sidebarSelection = .all
                 } label: {
@@ -231,7 +282,10 @@ struct SnapshotContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             let totalCount = snapshot.payload.managers.values.reduce(0) { $0 + $1.count }
-            Text("\(totalCount) packages across \(snapshot.payload.managers.count) manager(s)")
+            let managerCount = snapshot.payload.managers.count
+            let packageWord = totalCount == 1 ? "package" : "packages"
+            let managerWord = managerCount == 1 ? "package manager" : "package managers"
+            Text("\(totalCount) \(packageWord) across \(managerCount) \(managerWord)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -435,7 +489,9 @@ private struct RestoreChecklistSheet: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            Text("\(missingPackages.count) package(s) not in current inventory")
+            Text(missingPackages.count == 1
+                ? "1 package not found in your last scan"
+                : "\(missingPackages.count) packages not found in your last scan")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
