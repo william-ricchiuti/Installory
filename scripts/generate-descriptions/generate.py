@@ -252,7 +252,9 @@ _LAYOUT_TAG = (
 _IMAGE = r"!\[[^\]]*(?:\](?:\([^)]*(?:\)|$)|\[[^\]]*(?:\]|$))?|$)"
 _LINK = r"\[([^\[\]]*)\]\([^)]*(?:\)|$)"
 _REFERENCE_LINK = r"\[([^\[\]]*)\]\[[^\]]*(?:\]|$)"
-_CONTROL = r"[\x00-\x1f\x7f\u2028\u2029]"
+_CONTROL = r"[\x00-\x1f\x7f-\x9f\u2028\u2029]"
+# UTF-8 bytes that a publisher's tool stored as separate characters ("â\x80\x99").
+_MISREAD_UTF8 = re.compile(r"[\u00c2-\u00f4][\u0080-\u009f][\u0080-\u00bf]*")
 
 # What may never reach the bundled file, whatever produced it.
 _FORBIDDEN_MARKUP = re.compile(f"{_LAYOUT_TAG}|!\\[|\\]\\(|{_CONTROL}")
@@ -286,6 +288,13 @@ _README_BOILERPLATE = re.compile(
 )
 
 
+def _repair_misread(match: re.Match[str]) -> str:
+    try:
+        return match.group().encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return match.group()
+
+
 def _is_name_echo(name: str, text: str) -> bool:
     """True when the text only repeats the package name."""
     def words(value: str) -> list[str]:
@@ -302,7 +311,7 @@ def clean_description(name: str, text: str) -> str:
 
     Deterministic and idempotent: cleaning a cleaned text changes nothing.
     """
-    text = text or ""
+    text = _MISREAD_UTF8.sub(_repair_misread, text or "")
     # A text cut by an older version of this script may end mid-word.
     if len(text) == MAX_DESC_LEN + 1 and text.endswith("…") and " " in text:
         text = text.rsplit(None, 1)[0].rstrip(" ,;:-") + "…"

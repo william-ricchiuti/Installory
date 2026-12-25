@@ -197,6 +197,7 @@ class DescriptionCleaningTests(unittest.TestCase):
             ("tool", "Banner CLI\n\n*****   ****\n***    ***", "Banner CLI"),
             ("tool", "First line\r\nsecond line", "First line second line"),
             ("tool", "It is **really** small", "It is really small"),
+            ("tool", "Reads GitHub\u00e2\x80\x99s address", "Reads GitHub\u2019s address"),
         ]
         for name, text, expected in cases:
             with self.subTest(text=text):
