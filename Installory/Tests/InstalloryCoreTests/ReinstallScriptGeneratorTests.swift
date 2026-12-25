@@ -572,6 +572,16 @@ struct ReinstallScriptGeneratorQualifierTests {
         #expect(lines(of: script).contains(command))
     }
 
+    @Test("a private sparse Cargo registry is used, not skipped")
+    func sparseCargoRegistry() {
+        let script = generator.generate(missing: [
+            makeMissing(manager: .cargo, name: "tool", version: "1.0.0", qualifier: "sparse+https://cargo.example.com/index/"),
+            makeMissing(manager: .cargo, name: "bat", version: "1.0.0", qualifier: "sparse+https://index.crates.io/"),
+        ]).scriptText
+        #expect(lines(of: script).contains("cargo install tool --version 1.0.0 --index sparse+https://cargo.example.com/index/"))
+        #expect(lines(of: script).contains("cargo install bat --version 1.0.0"))
+    }
+
     @Test("B-02: agent CLI reinstall is a manual-review comment, never a command")
     func agentCliReinstallRequiresManualReview() {
         let script = generator.generate(missing: [

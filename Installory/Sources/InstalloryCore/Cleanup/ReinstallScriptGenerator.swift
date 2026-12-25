@@ -428,6 +428,13 @@ private enum CargoRestoreSource {
             return
         }
 
+        // Newer cargo versions record sparse registries without the `registry+` in front.
+        if recordedSource.hasPrefix("sparse+") {
+            guard Self.isValidURL(recordedSource) else { return nil }
+            self = Self.isCratesIOIndex(recordedSource) ? .cratesIO : .registry(index: recordedSource)
+            return
+        }
+
         if recordedSource.hasPrefix("git+") {
             let sourceURL = String(recordedSource.dropFirst("git+".count))
             guard var components = URLComponents(string: sourceURL),
