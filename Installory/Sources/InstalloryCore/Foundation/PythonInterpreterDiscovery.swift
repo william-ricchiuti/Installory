@@ -37,6 +37,8 @@ public struct PythonInterpreter: Equatable, Hashable, Sendable {
         case conda
         case pipx
         case projectVenv
+        /// The installer from python.org.
+        case pythonOrg
     }
 
     /// A semantic Python version with major, minor, and patch components.
@@ -154,8 +156,10 @@ public struct PythonInterpreterDiscovery: Sendable {
         let candidateGroups: [() -> [Candidate]] = [
             systemCandidates,
             commandLineToolsCandidates,
+            pythonOrgCandidates,
             homebrewCandidates,
             pyenvCandidates,
+            versionManagerCandidates,
             uvCandidates,
             condaCandidates,
             pipxCandidates,
@@ -170,9 +174,17 @@ public struct PythonInterpreterDiscovery: Sendable {
         var interpreters: [PythonInterpreter] = []
         for candidate in candidates {
             guard !Task.isCancelled else { return [] }
-            guard directoryAccess.fileExists(at: candidate.executable) else { continue }
-            let resolved = directoryAccess.resolvingSymlinks(at: candidate.executable).path
-            guard seen.insert(resolved).inserted else { continue }
+            let identity: String
+            if isVirtualEnvironment(candidate.installRoot) {
+                // Its `python` is a link to the Python it was made from, so the
+                // folder, not the program, tells environments apart. The base
+                // may also be out of reach, which doesn't matter for listing.
+                identity = "env:" + directoryAccess.resolvingSymlinks(at: candidate.installRoot).path
+            } else {
+                guard directoryAccess.fileExists(at: candidate.executable) else { continue }
+                identity = directoryAccess.resolvingSymlinks(at: candidate.executable).path
+            }
+            guard seen.insert(identity).inserted else { continue }
             if let interpreter = makeInterpreter(from: candidate) {
                 interpreters.append(interpreter)
             }
@@ -201,6 +213,23 @@ public struct PythonInterpreterDiscovery: Sendable {
         )]
     }
 
+    /// The python.org installer keeps each version in a shared framework. It
+    /// also links them from `/usr/local/bin`, so this comes before Homebrew.
+    /// Few people have it, so not being allowed to look isn't worth reporting.
+    private func pythonOrgCandidates() -> [Candidate] {
+        let versions = URL(fileURLWithPath: "/Library/Frameworks/Python.framework/Versions")
+        return realFoldersFirst(directoryAccess.directoryContentsOrEmpty(at: versions)).compactMap { versionRoot in
+            guard let executable = pythonExecutables(in: versionRoot.appendingPathComponent("bin"))
+                .min(by: Self.mostSpecificFirst) else { return nil }
+            return Candidate(
+                executable: executable,
+                kind: .pythonOrg,
+                installRoot: versionRoot,
+                versionHint: versionRoot.lastPathComponent
+            )
+        }
+    }
+
     private func homebrewCandidates() -> [Candidate] {
         let prefixes = [
             URL(fileURLWithPath: "/opt/homebrew"),
@@ -217,15 +246,17 @@ public struct PythonInterpreterDiscovery: Sendable {
         let opt = prefix.appendingPathComponent("opt")
         return cancellableDirectoryContents(at: opt)
             .filter { $0.lastPathComponent.hasPrefix("python@") }
+            .sorted(by: Self.mostSpecificFirst)
             .flatMap { pythonRoot -> [Candidate] in
                 guard !Task.isCancelled else { return [] }
                 let bin = pythonRoot.appendingPathComponent("bin")
-                return pythonExecutables(in: bin).map {
+                return pythonExecutables(in: bin).sorted(by: Self.mostSpecificFirst).map {
                     Candidate(
                         executable: $0,
                         kind: .homebrew,
                         installRoot: pythonRoot,
-                        versionHint: pythonRoot.lastPathComponent
+                        versionHint: pythonRoot.lastPathComponent,
+                        sharedRoot: prefix
                     )
                 }
             }
@@ -237,10 +268,10 @@ public struct PythonInterpreterDiscovery: Sendable {
             .filter { $0.lastPathComponent.hasPrefix("python@") }
             .flatMap { formula -> [Candidate] in
                 guard !Task.isCancelled else { return [] }
-                return cancellableDirectoryContents(at: formula).flatMap { versionRoot -> [Candidate] in
+                return cancellableDirectoryContents(at: formula).sorted(by: Self.mostSpecificFirst).flatMap { versionRoot -> [Candidate] in
                     guard !Task.isCancelled else { return [] }
                     let bin = versionRoot.appendingPathComponent("bin")
-                    return pythonExecutables(in: bin).map {
+                    return pythonExecutables(in: bin).sorted(by: Self.mostSpecificFirst).map {
                         Candidate(
                             executable: $0,
                             kind: .homebrew,
@@ -254,7 +285,7 @@ public struct PythonInterpreterDiscovery: Sendable {
 
     private func homebrewBinCandidates(prefix: URL) -> [Candidate] {
         let bin = prefix.appendingPathComponent("bin")
-        return pythonExecutables(in: bin).map {
+        return pythonExecutables(in: bin).sorted(by: Self.mostSpecificFirst).map {
             Candidate(
                 executable: $0,
                 kind: .homebrew,
@@ -271,7 +302,7 @@ public struct PythonInterpreterDiscovery: Sendable {
         let versions = pyenvRoot
             .appendingPathComponent("versions")
 
-        return cancellableDirectoryContents(at: versions).compactMap { versionRoot in
+        return realFoldersFirst(cancellableDirectoryContents(at: versions)).compactMap { versionRoot in
             guard !Task.isCancelled else { return nil }
             return Candidate(
                 executable: versionRoot.appendingPathComponent("bin/python"),
@@ -282,6 +313,21 @@ public struct PythonInterpreterDiscovery: Sendable {
         }
     }
 
+    /// asdf and mise keep one Python per version folder, laid out like pyenv's.
+    private func versionManagerCandidates() -> [Candidate] {
+        [".asdf/installs/python", ".local/share/mise/installs/python"].flatMap { path in
+            realFoldersFirst(cancellableDirectoryContents(at: homeDirectory.appendingPathComponent(path)))
+                .map { versionRoot in
+                    Candidate(
+                        executable: versionRoot.appendingPathComponent("bin/python"),
+                        kind: .pyenv,
+                        installRoot: versionRoot,
+                        versionHint: versionRoot.lastPathComponent
+                    )
+                }
+        }
+    }
+
     /// uv installs interpreters under `~/.local/share/uv/python/<id>/`. Each
     /// `<id>` directory contains a `bin/python3.<minor>` executable. We accept
     /// either `bin/python3` or `bin/python3.<minor>`.
@@ -289,10 +335,10 @@ public struct PythonInterpreterDiscovery: Sendable {
         let root = environment.uvPythonInstallDirectory(
             fallback: homeDirectory.appendingPathComponent(".local/share/uv/python")
         )
-        return cancellableDirectoryContents(at: root).flatMap { versionRoot -> [Candidate] in
+        return realFoldersFirst(cancellableDirectoryContents(at: root)).flatMap { versionRoot -> [Candidate] in
             guard !Task.isCancelled else { return [] }
             let bin = versionRoot.appendingPathComponent("bin")
-            return pythonExecutables(in: bin).map {
+            return pythonExecutables(in: bin).sorted(by: Self.mostSpecificFirst).map {
                 Candidate(
                     executable: $0,
                     kind: .uv,
@@ -320,6 +366,8 @@ public struct PythonInterpreterDiscovery: Sendable {
         var candidates: [Candidate] = []
         var seenProjectDirectories: Set<String> = []
 
+        let links = PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
+
         for root in projectVenvRoots
             .map(\.standardizedFileURL)
             .sorted(by: { $0.path < $1.path }) {
@@ -327,13 +375,22 @@ public struct PythonInterpreterDiscovery: Sendable {
             let resolvedRoot = directoryAccess
                 .resolvingSymlinks(at: root)
                 .standardizedFileURL
-            // Under a home-folder grant, personal folders (Documents, Desktop,
-            // Pictures, Library, …) are never opened.
-            let isHome = root.path == homeDirectory.standardizedFileURL.path
+            // Personal folders (Documents, Desktop, Pictures, Library, …) are
+            // never opened, directly or through a link, unless the user chose
+            // that very folder.
+            let personalRoot = links.personalFolder(containing: root)
+            let personalResolvedRoot = links.personalFolder(containing: resolvedRoot)
+            func staysOutOfPersonalFolders(_ resolved: URL) -> Bool {
+                let folder = links.personalFolder(containing: resolved)
+                return folder == nil || folder == personalResolvedRoot
+            }
             let projectDirectories = ([root] + cancellableDirectoryContents(at: root))
                 .map(\.standardizedFileURL)
                 .filter { isSameOrImmediateChild($0, of: root) }
-                .filter { !isHome || !PersonalFolders.isPersonal($0, home: homeDirectory) }
+                .filter { child in
+                    let folder = links.personalFolder(containing: child)
+                    return folder == nil || folder == personalRoot
+                }
                 .sorted(by: { $0.path < $1.path })
 
             for projectDirectory in projectDirectories {
@@ -342,6 +399,7 @@ public struct PythonInterpreterDiscovery: Sendable {
                     .resolvingSymlinks(at: projectDirectory)
                     .standardizedFileURL
                 guard isContained(resolvedProject, in: resolvedRoot),
+                      staysOutOfPersonalFolders(resolvedProject),
                       seenProjectDirectories.insert(resolvedProject.path).inserted else {
                     continue
                 }
@@ -355,7 +413,9 @@ public struct PythonInterpreterDiscovery: Sendable {
                     let resolvedVenv = directoryAccess
                         .resolvingSymlinks(at: venv)
                         .standardizedFileURL
-                    guard isContained(resolvedVenv, in: resolvedRoot) else { continue }
+                    guard isContained(resolvedVenv, in: resolvedRoot),
+                          staysOutOfPersonalFolders(resolvedVenv) else { continue }
+                    let isEnvironment = isVirtualEnvironment(venv)
 
                     let bin = venv.appendingPathComponent("bin")
                     for executable in pythonExecutables(in: bin)
@@ -364,7 +424,12 @@ public struct PythonInterpreterDiscovery: Sendable {
                         let resolvedExecutable = directoryAccess
                             .resolvingSymlinks(at: executable)
                             .standardizedFileURL
-                        guard isContained(resolvedExecutable, in: resolvedRoot) else { continue }
+                        // A real environment's Python is a link to the Python
+                        // it was made from, normally outside this folder. It is
+                        // never opened; only the environment's packages are.
+                        guard isEnvironment || isContained(resolvedExecutable, in: resolvedRoot) else {
+                            continue
+                        }
                         candidates.append(Candidate(
                             executable: executable,
                             kind: .projectVenv,
@@ -388,16 +453,23 @@ public struct PythonInterpreterDiscovery: Sendable {
     private func makeInterpreter(from candidate: Candidate) -> PythonInterpreter? {
         guard let version = inferVersion(from: candidate) else { return nil }
 
-        let sitePackages = [
-            candidate.installRoot
-                .appendingPathComponent("lib")
-                .appendingPathComponent("python\(version.major).\(version.minor)")
-                .appendingPathComponent("site-packages"),
-            candidate.installRoot
-                .appendingPathComponent("lib")
-                .appendingPathComponent("python\(version.major).\(version.minor)")
-                .appendingPathComponent("dist-packages"),
-        ].filter { directoryAccess.fileExists(at: $0) }
+        let lib = "lib/python\(version.major).\(version.minor)"
+        var roots = [candidate.installRoot]
+        if let sharedRoot = candidate.sharedRoot, sharedRoot != candidate.installRoot {
+            roots.append(sharedRoot)
+        }
+        let resolvedInstallRoot = directoryAccess.resolvingSymlinks(at: candidate.installRoot)
+        let sitePackages = roots
+            .flatMap { root in
+                ["site-packages", "dist-packages"].map {
+                    root.appendingPathComponent(lib).appendingPathComponent($0)
+                }
+            }
+            .filter { directoryAccess.fileExists(at: $0) }
+            .filter {
+                candidate.kind != .projectVenv
+                    || isContained(directoryAccess.resolvingSymlinks(at: $0), in: resolvedInstallRoot)
+            }
 
         return PythonInterpreter(
             executable: candidate.executable,
@@ -409,19 +481,23 @@ public struct PythonInterpreterDiscovery: Sendable {
     }
 
     private func inferVersion(from candidate: Candidate) -> PythonInterpreter.PythonVersion? {
-        if let version = PythonInterpreter.PythonVersion(candidate.versionHint) {
-            return version
+        let hinted = PythonInterpreter.PythonVersion(candidate.versionHint)
+        let lib = candidate.installRoot.appendingPathComponent("lib")
+        if let hinted, directoryAccess.fileExists(
+            at: lib.appendingPathComponent("python\(hinted.major).\(hinted.minor)")
+        ) {
+            return hinted
         }
 
-        let lib = candidate.installRoot.appendingPathComponent("lib")
-        for child in cancellableDirectoryContents(at: lib)
-            where child.lastPathComponent.hasPrefix("python") {
-            guard !Task.isCancelled else { return nil }
-            if let version = PythonInterpreter.PythonVersion(child.lastPathComponent) {
-                return version
-            }
-        }
-        return nil
+        // The folder name can hold another number (`miniconda3-3.12-24.9.2-0`,
+        // or an environment called `site-2.0`), so go by what is in `lib`.
+        // conda adds a `python3.1` link beside `python3.12`: take the highest.
+        let installed = cancellableDirectoryContents(at: lib)
+            .filter { $0.lastPathComponent.hasPrefix("python") }
+            .compactMap { PythonInterpreter.PythonVersion($0.lastPathComponent) }
+            .max()
+        guard !Task.isCancelled else { return nil }
+        return installed ?? hinted
     }
 
     private func isSystem(_ executable: URL, kind: PythonInterpreter.Kind) -> Bool {
@@ -432,6 +508,30 @@ public struct PythonInterpreterDiscovery: Sendable {
     }
 
     // MARK: - Filesystem helpers
+
+    /// Every virtual environment has this file at its top.
+    private func isVirtualEnvironment(_ root: URL) -> Bool {
+        directoryAccess.fileExists(at: root.appendingPathComponent("pyvenv.cfg"))
+    }
+
+    /// Orders names that lead to the same Python so that `python3.13` comes
+    /// before `python3`. The first becomes part of each package's identity, so
+    /// it mustn't depend on the order the file system lists them in.
+    private static func mostSpecificFirst(_ lhs: URL, _ rhs: URL) -> Bool {
+        let left = lhs.lastPathComponent
+        let right = rhs.lastPathComponent
+        return left.count == right.count ? left < right : left.count > right.count
+    }
+
+    /// Sorts version folders with links (`3.13` to `3.13.5`) after real ones,
+    /// so the real folder is the one that names the packages.
+    private func realFoldersFirst(_ folders: [URL]) -> [URL] {
+        let sorted = folders.sorted(by: { $0.path < $1.path })
+        let links = Set(sorted.filter {
+            (try? directoryAccess.metadata(at: $0))?.kind == .symbolicLink
+        }.map(\.path))
+        return sorted.filter { !links.contains($0.path) } + sorted.filter { links.contains($0.path) }
+    }
 
     private func cancellableDirectoryContents(at url: URL) -> [URL] {
         guard !Task.isCancelled else { return [] }
@@ -449,6 +549,9 @@ public struct PythonInterpreterDiscovery: Sendable {
                 let suffix = name.dropFirst("python3.".count)
                 return !suffix.isEmpty && suffix.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
             }
+            // Keep the path that was asked for: a listing may give back the
+            // folder a link leads to, which changes with every Homebrew update.
+            .map { bin.appendingPathComponent($0.lastPathComponent) }
     }
 
     private func isSameOrImmediateChild(_ candidate: URL, of root: URL) -> Bool {
@@ -478,4 +581,7 @@ private struct Candidate: Sendable {
     let kind: PythonInterpreter.Kind
     let installRoot: URL
     let versionHint: String
+    /// Homebrew only: the prefix, whose `lib/python3.x/site-packages` holds
+    /// everything but pip itself. Not set for old versions left in the Cellar.
+    var sharedRoot: URL?
 }

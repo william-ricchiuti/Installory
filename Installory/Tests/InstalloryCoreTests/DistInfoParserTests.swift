@@ -141,8 +141,10 @@ struct DistInfoParserTests {
         #expect(distInfo.description == "Inline package description")
     }
 
-    @Test("malformed METADATA throws a parser error")
-    func malformedMetadataThrowsSpecificError() throws {
+    // A line that isn't a header used to fail the whole file. pip and uv skip
+    // such lines, so only a missing name or version makes a package unreadable.
+    @Test("METADATA without a readable name throws a parser error")
+    func missingNameThrowsSpecificError() throws {
         let directory = URL(fileURLWithPath: "/broken.dist-info")
         let provider = InMemoryDirectoryAccessProvider.make { builder in
             builder.addFile(
@@ -160,7 +162,7 @@ struct DistInfoParserTests {
             _ = try parser.parse(directory: directory)
             Issue.record("Expected malformed metadata to throw")
         } catch let error as DistInfoParser.Error {
-            #expect(error == .malformedMetadata(line: "Name broken"))
+            #expect(error == .missingRequiredField("Name"))
         } catch {
             Issue.record("Expected DistInfoParser.Error, got \(error)")
         }
