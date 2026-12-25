@@ -11,6 +11,18 @@ extension DirectoryAccessProvider {
     }
 }
 
+extension PersonalFolderLinkCheck {
+    /// True when `target`, with links already followed, is in a personal folder
+    /// that the user didn't allow. Such a file may be named, but isn't opened.
+    func isLeftAlone(_ target: URL, granted: [URL]) -> Bool {
+        guard personalFolder(containing: target) != nil else { return false }
+        let path = target.standardizedFileURL.pathComponents
+        return !granted.contains {
+            personalFolder(containing: $0) != nil && path.starts(with: $0.standardizedFileURL.pathComponents)
+        }
+    }
+}
+
 /// Finds the folders a scanner should read, following a folder that is itself
 /// a link. Keeping `~/.claude` or `~/.vscode` in a dotfiles folder, or on
 /// another disk, is common.

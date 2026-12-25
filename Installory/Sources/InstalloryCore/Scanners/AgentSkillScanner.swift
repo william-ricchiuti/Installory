@@ -65,6 +65,8 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
     private let directoryAccess: any DirectoryAccessProvider
     private let limits: Limits
     private let directorySizeLimits: DirectorySizeLimits
+    private let homeDirectory: URL
+    private let grantedURLs: [URL]
     private let now: @Sendable () -> Date
     private let denials = PermissionDenialRecorder()
 
@@ -88,6 +90,8 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
             directoryAccess: directoryAccess,
             limits: limits,
             directorySizeLimits: .default,
+            homeDirectory: homeDirectory,
+            grantedURLs: grantedURLs,
             now: now
         )
     }
@@ -113,12 +117,16 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
         directoryAccess: any DirectoryAccessProvider,
         limits: Limits,
         directorySizeLimits: DirectorySizeLimits,
+        homeDirectory: URL = UserHome.directory,
+        grantedURLs: [URL] = [],
         now: @Sendable @escaping () -> Date
     ) {
         self.skillRoots = skillRoots
         self.directoryAccess = directoryAccess
         self.limits = limits
         self.directorySizeLimits = directorySizeLimits
+        self.homeDirectory = homeDirectory
+        self.grantedURLs = grantedURLs
         self.now = now
     }
 
@@ -306,16 +314,22 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
     ///
     /// `isPresent` is true whenever there is a file to read, so a skill isn't
     /// reported as broken just because Installory chose not to open it: a file
-    /// kept in Documents or another personal folder is left alone.
+    /// kept in Documents or another personal folder is left alone, unless the
+    /// user allowed that place itself.
     private func manifest(at url: URL) -> (isPresent: Bool, data: Data?) {
         let target = directoryAccess.resolvingSymlinks(at: url).standardizedFileURL
-        guard target.lastPathComponent.lowercased().hasSuffix(".md") || target.path == url.standardizedFileURL.path,
-              let metadata = try? directoryAccess.metadata(at: target),
+        guard target.lastPathComponent.lowercased().hasSuffix(".md") || target.path == url.standardizedFileURL.path else {
+            return (false, nil)
+        }
+        let links = PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: directoryAccess)
+        guard !links.isLeftAlone(target, granted: grantedURLs) else {
+            return (directoryAccess.fileExists(at: target), nil)
+        }
+        guard let metadata = try? directoryAccess.metadata(at: target),
               metadata.kind == .regularFile,
               let logicalSize = metadata.logicalSizeBytes,
               logicalSize >= 0,
               logicalSize <= Int64(limits.maximumManifestBytes) else { return (false, nil) }
-        guard !isInPersonalFolder(target) else { return (true, nil) }
         guard let data = try? directoryAccess.data(
                   contentsOf: target,
                   maximumBytes: limits.maximumManifestBytes,
@@ -323,17 +337,6 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
               ),
               Int64(data.count) == logicalSize else { return (false, nil) }
         return (true, data)
-    }
-
-    private func isInPersonalFolder(_ url: URL) -> Bool {
-        let path = url.pathComponents
-        let home = UserHome.directory.standardizedFileURL
-        return [home, directoryAccess.resolvingSymlinks(at: home)].contains { home in
-            let base = home.standardizedFileURL.pathComponents
-            return path.count > base.count
-                && path.starts(with: base)
-                && PersonalFolders.isPersonalName(path[base.count])
-        }
     }
 
     /// True when `url` really sits directly inside `root`, once any links in
