@@ -2051,14 +2051,14 @@ final class AppCoordinator {
             rescanRequested = false
             await performScanPass(session: session)
             guard !Task.isCancelled, session == sessionGeneration else { return }
+            // During the first-run guide more folders may still be allowed, so
+            // `completeOnboarding()` takes this snapshot instead.
+            if onboardingCompleted, !rescanRequested {
+                await captureAutomaticFirstScanSnapshotIfNeeded()
+                guard !Task.isCancelled, session == sessionGeneration else { return }
+            }
         } while rescanRequested
 
-        // During the first-run guide more folders may still be allowed, so
-        // `completeOnboarding()` takes this snapshot instead.
-        if onboardingCompleted {
-            await captureAutomaticFirstScanSnapshotIfNeeded()
-            guard !Task.isCancelled, session == sessionGeneration else { return }
-        }
         // After the AI setup audit, so the checkup that gates the review
         // request reflects this scan's findings rather than the previous one.
         if userInitiated {
