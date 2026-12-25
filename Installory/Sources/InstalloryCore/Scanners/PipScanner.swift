@@ -200,7 +200,8 @@ public struct PipScanner: PackageScanner, Sendable {
             isExplicit: Self.isExplicit(distInfo),
             isReadOnly: interpreter.isSystem || Self.isOwnedByHomebrew(distInfo),
             dependencies: deps,
-            lastSeen: Date()
+            lastSeen: Date(),
+            summary: distInfo.summary
         )
     }
 

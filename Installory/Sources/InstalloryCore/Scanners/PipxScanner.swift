@@ -100,6 +100,7 @@ public struct PipxScanner: PackageScanner, Sendable {
                 version: selected.info.version,
                 dependencies: PythonRequirement.requiredNames(from: selected.info.requiresDist),
                 distInfoDir: selected.directory,
+                summary: selected.info.summary,
                 venvDir: venvDir,
                 root: root,
                 sizer: &sizer
@@ -115,6 +116,7 @@ public struct PipxScanner: PackageScanner, Sendable {
             version: version,
             dependencies: [],
             distInfoDir: nil,
+            summary: nil,
             venvDir: venvDir,
             root: root,
             sizer: &sizer
@@ -189,6 +191,7 @@ public struct PipxScanner: PackageScanner, Sendable {
         version: String,
         dependencies: [String],
         distInfoDir: URL?,
+        summary: String?,
         venvDir: URL,
         root: URL,
         sizer: inout BoundedDirectorySizer
@@ -216,7 +219,8 @@ public struct PipxScanner: PackageScanner, Sendable {
             isExplicit: true,
             isReadOnly: false,
             dependencies: dependencies,
-            lastSeen: Date()
+            lastSeen: Date(),
+            summary: summary
         )
     }
 

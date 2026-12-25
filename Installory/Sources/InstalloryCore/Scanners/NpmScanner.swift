@@ -294,6 +294,7 @@ public struct NpmScanner: PackageScanner, Sendable {
         let nodeModulesDir = root.nodeModules
         let packageJsonURL = packageDir.appendingPathComponent("package.json")
         var version: String?
+        var summary: String?
         var dependencies: [String] = []
         var installedAt: Date?
         var sizeBytes: Int64?
@@ -305,6 +306,7 @@ public struct NpmScanner: PackageScanner, Sendable {
             guard let manifest = manifest(at: packageJsonURL) else { return nil }
             try Task.checkCancellation()
             version = manifest.version
+            summary = manifest.description
             dependencies = manifest.dependencies
             installedAt = directoryAccess.modificationDate(at: packageJsonURL)
             sizeBytes = try await sizer.measure(
@@ -329,7 +331,8 @@ public struct NpmScanner: PackageScanner, Sendable {
             isExplicit: true,
             isReadOnly: root.owner != .npm,
             dependencies: dependencies,
-            lastSeen: Date()
+            lastSeen: Date(),
+            summary: summary
         )
     }
 
@@ -346,6 +349,7 @@ public struct NpmScanner: PackageScanner, Sendable {
 /// hide the package.
 private struct PackageManifest {
     let version: String?
+    let description: String?
     /// Names this package needs at runtime, sorted because JSON key order isn't
     /// stable: regular, optional, and required peer dependencies. A peer is
     /// looked up next to the package, so for a global package it is the other
@@ -357,6 +361,7 @@ private struct PackageManifest {
             return nil
         }
         version = (root["version"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        description = (root["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
         func names(_ key: String) -> Set<String> {
             Set((root[key] as? [String: Any] ?? [:]).keys)

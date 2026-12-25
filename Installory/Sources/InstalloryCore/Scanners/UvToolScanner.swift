@@ -274,7 +274,8 @@ public struct UvToolScanner: PackageScanner, Sendable {
             isReadOnly: false,
             dependencies: PythonRequirement.requiredNames(from: selected.info.requiresDist),
             artifactPaths: artifactPaths.isEmpty ? nil : artifactPaths,
-            lastSeen: observationDate
+            lastSeen: observationDate,
+            summary: selected.info.summary
         )
     }
 
