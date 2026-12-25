@@ -98,4 +98,100 @@ struct MacInstallLayoutTests {
         }
         #expect(try await pipx(access).scan().count == 1)
     }
+
+    // MARK: - npm globals
+
+    @Test("npm globals are found under every Node version manager", arguments: [
+        "~/.nvm/versions/node/v22.1.0/lib/node_modules",
+        "~/.config/nvm/versions/node/v22.1.0/lib/node_modules",
+        "~/.local/share/fnm/node-versions/v22.1.0/installation/lib/node_modules",
+        "~/Library/Application Support/fnm/node-versions/v22.1.0/installation/lib/node_modules",
+        "~/.nodenv/versions/22.1.0/lib/node_modules",
+        "~/.asdf/installs/nodejs/22.1.0/lib/node_modules",
+        "~/.asdf/installs/nodejs/22.1.0/.npm/lib/node_modules",
+        "~/.local/share/mise/installs/node/22.1.0/lib/node_modules",
+        "~/.volta/tools/image/packages/eslint/lib/node_modules",
+        "~/.npm-global/lib/node_modules",
+    ])
+    func npmGlobalFolders(folder: String) async throws {
+        let access = provider { b in
+            b.addFile(at: url("\(folder)/eslint/package.json"), data: package("eslint", "9.0.0"))
+        }
+        let found = try await npm(access)
+        #expect(found.map(\.id) == ["npm:\(url(folder).path):eslint"])
+        #expect(found.first?.isReadOnly == false)
+    }
+
+    @Test("a scoped Volta package is found")
+    func voltaScopedPackage() async throws {
+        let folder = "~/.volta/tools/image/packages/@anthropic-ai/claude-code/lib/node_modules"
+        let access = provider { b in
+            b.addFile(
+                at: url("\(folder)/@anthropic-ai/claude-code/package.json"),
+                data: package("@anthropic-ai/claude-code")
+            )
+        }
+        #expect(try await npm(access).map(\.name) == ["@anthropic-ai/claude-code"])
+    }
+
+    @Test("mise's version links don't rename or repeat packages")
+    func miseVersionLinks() async throws {
+        let access = provider { b in
+            b.addFile(
+                at: url("~/.local/share/mise/installs/node/22.1.0/lib/node_modules/eslint/package.json"),
+                data: package("eslint")
+            )
+            b.addSymlink(
+                at: url("~/.local/share/mise/installs/node/22"),
+                target: url("~/.local/share/mise/installs/node/22.1.0")
+            )
+        }
+        #expect(try await npm(access).map(\.qualifier)
+            == [url("~/.local/share/mise/installs/node/22.1.0/lib/node_modules").path])
+    }
+
+    @Test("Bun and pnpm globals are listed, but never offered to npm for removal")
+    func bunAndPnpmGlobals() async throws {
+        let bun = "~/.bun/install/global"
+        let pnpm = "~/Library/pnpm/global/5"
+        let access = provider { b in
+            b.addFile(at: url("\(bun)/package.json"), data: Data(#"{"dependencies":{"prettier":"^3"}}"#.utf8))
+            b.addFile(at: url("\(bun)/node_modules/prettier/package.json"), data: package("prettier"))
+            b.addFile(at: url("\(bun)/node_modules/pulled-in/package.json"), data: package("pulled-in"))
+            b.addFile(
+                at: url("\(pnpm)/.pnpm/tsx@4.0.0/node_modules/tsx/package.json"),
+                data: package("tsx", "4.0.0")
+            )
+            b.addSymlink(
+                at: url("\(pnpm)/node_modules/tsx"),
+                target: url("\(pnpm)/.pnpm/tsx@4.0.0/node_modules/tsx")
+            )
+        }
+        let found = try await npm(access)
+        #expect(Set(found.map(\.name)) == ["prettier", "tsx"])
+        #expect(found.allSatisfy { $0.isReadOnly })
+        #expect(found.allSatisfy { ScriptGenerator().removalCommand(for: $0) == nil })
+    }
+
+    @Test("an aliased npm package keeps the name npm knows it by")
+    func npmAlias() async throws {
+        let access = provider { b in
+            b.addFile(at: url("/opt/homebrew/lib/node_modules/typescript/package.json"), data: package("typescript", "5.9.0"))
+            b.addFile(at: url("/opt/homebrew/lib/node_modules/ts4/package.json"), data: package("typescript", "4.9.5"))
+        }
+        let old = try #require(try await npm(access).first { $0.version == "4.9.5" })
+        #expect(old.name == "ts4")
+    }
+
+    @Test("an npm package with odd or missing fields is still listed")
+    func npmOddManifest() async throws {
+        let access = provider { b in
+            b.addFile(
+                at: url("/opt/homebrew/lib/node_modules/legacy/package.json"),
+                data: Data(#"{"name":"legacy","version":"0.1.0","dependencies":[]}"#.utf8)
+            )
+            b.addFile(at: url("/opt/homebrew/lib/node_modules/local/package.json"), data: Data(#"{"name":"local"}"#.utf8))
+        }
+        #expect(try await npm(access).map { "\($0.name) \($0.version)" } == ["legacy 0.1.0", "local unknown"])
+    }
 }
