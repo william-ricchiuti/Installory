@@ -181,6 +181,117 @@ class CorpusValidationTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"last-good")
 
 
+class DescriptionCleaningTests(unittest.TestCase):
+    def assert_cleaned(self, name: str, text: str, expected: str) -> None:
+        cleaned = generate.clean_description(name, text)
+        self.assertEqual(cleaned, expected)
+        self.assertEqual(generate.clean_description(name, cleaned), cleaned)
+
+    def test_markup_is_removed_and_the_sentence_is_kept(self) -> None:
+        cases = [
+            ("vue-loader", "> webpack loader for Vue files", "webpack loader for Vue files"),
+            ("tool", "A [Svelte](https://svelte.dev) plugin for [Vite](https://vite.dev).",
+             "A Svelte plugin for Vite."),
+            ("tool", '<h1 align="center"> Icons for Angular </h1>', "Icons for Angular"),
+            ("tool", "[![ci](https://x/y.svg)](https://x) Does a useful thing", "Does a useful thing"),
+            ("tool", "Banner CLI\n\n*****   ****\n***    ***", "Banner CLI"),
+            ("tool", "First line\r\nsecond line", "First line second line"),
+            ("tool", "It is **really** small", "It is really small"),
+        ]
+        for name, text, expected in cases:
+            with self.subTest(text=text):
+                self.assert_cleaned(name, text, expected)
+
+    def test_angle_brackets_that_are_part_of_the_sentence_stay(self) -> None:
+        for text in (
+            "A <Select> component for Svelte apps",
+            "Full-stack <head> manager built for Vue.",
+            "#1 quality TLS certs while you wait",
+            "Import C++ files directly from Python!",
+            "Displays **** for password input",
+        ):
+            with self.subTest(text=text):
+                self.assert_cleaned("tool", text, text)
+
+    def test_entries_with_nothing_useful_left_are_dropped(self) -> None:
+        cases = [
+            ("json-tool", "[![Build](https://x/b.svg)](https://x/actions)"),
+            ("react-window", '<img src="https://x/og.png" alt="logo" width="400" />'),
+            ("cut", '<p>  <a href="https://www.npmjs.com/package/cut"><img src="https://img.shie…'),
+            ("cut", "<p> <img…"),
+            ("pysimdjson", "Add your description here"),
+            ("bitmap", "."),
+            ("django-rest-framework", "alias."),
+            ("retry-decorator", "Retry Decorator"),
+            ("@scope/tool", "tool"),
+            ("site", "https://example.com/site"),
+            ("pywx", "微信信息获取工具"),
+            ("ng", "This library was generated with [Angular CLI](https://x) version 13."),
+            ("sm", "```bash\r npm i sm\r ```"),
+        ]
+        for name, text in cases:
+            with self.subTest(name=name, text=text):
+                self.assert_cleaned(name, text, "")
+
+    def test_long_text_is_cut_between_words(self) -> None:
+        text = "word " * 39 + "boundary crossing sentence"
+        cut = generate.truncate(text)
+        self.assertLessEqual(len(cut), generate.MAX_DESC_LEN + 1)
+        self.assertTrue(cut.endswith("word…"))
+        # An entry cut by an older version ends mid-word at the full length.
+        old = text[: generate.MAX_DESC_LEN] + "…"
+        self.assert_cleaned("tool", old, cut)
+
+    def test_curated_text_only_fills_gaps(self) -> None:
+        cleaned = generate.clean_descriptions({
+            "npm:vercel": "The registry's own text",
+            "npm:json-server": "[![Node.js CI](https://x/b.svg)](https://x)",
+            "npm:unusable": "TODO",
+            "brew:hr": "<hr />, for your terminal window",
+        }, add_curated=True)
+        self.assertEqual(cleaned["npm:vercel"], "The registry's own text")
+        self.assertEqual(
+            cleaned["npm:json-server"], generate.CURATED_DESCRIPTIONS["npm:json-server"]
+        )
+        self.assertNotIn("npm:unusable", cleaned)
+        self.assertEqual(cleaned["brew:hr"], "<hr />, for your terminal window")
+        self.assertIn("npm:@anthropic-ai/claude-code", cleaned)
+
+    def test_markup_is_refused_by_the_validator(self) -> None:
+        for text in ('<img src="x">', "![badge](x)", "see [this](x)", "two\nlines"):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(generate.CorpusValidationError, "HTML"):
+                    generate.description_counts({"npm:tool": text})
+
+    def test_clean_existing_rewrites_the_file_without_fetching(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "descriptions.json"
+            output.write_text(json.dumps({
+                "generated": "2026-07-15T12:00:00+00:00",
+                "counts": {"brew": 0, "brewCask": 0, "pip": 0, "npm": 2},
+                "descriptions": {
+                    "npm:good": "> Does a useful thing",
+                    "npm:bad": "![logo](x.png)",
+                },
+            }), encoding="utf-8")
+            with mock.patch.object(generate, "_get", side_effect=AssertionError("network")):
+                self.assertEqual(
+                    generate.main(["--clean-existing", "--output", str(output)]), 0
+                )
+            corpus = generate.load_corpus(output)
+            self.assertEqual(corpus["generated"], "2026-07-15T12:00:00+00:00")
+            self.assertEqual(corpus["descriptions"]["npm:good"], "Does a useful thing")
+            self.assertNotIn("npm:bad", corpus["descriptions"])
+
+
+class BundledCorpusTests(unittest.TestCase):
+    def test_bundled_file_is_valid_and_already_clean(self) -> None:
+        corpus = generate.load_corpus(generate.OUTPUT)
+        generate.validate_corpus(corpus, enforce_production_floors=True)
+        descriptions = corpus["descriptions"]
+        self.assertEqual(generate.clean_descriptions(descriptions, add_curated=True), descriptions)
+
+
 class LastGoodProductionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()

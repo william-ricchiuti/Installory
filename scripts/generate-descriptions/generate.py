@@ -14,6 +14,7 @@ Usage:
   python3 generate.py --check          validate without replacing the corpus
   python3 generate.py --limit 500 --output /tmp/descriptions.json
   python3 generate.py --no-pip --output /tmp/descriptions.json
+  python3 generate.py --clean-existing    re-clean the current file, no network
 
 Partial runs (`--limit` or `--no-*`) never overwrite the production corpus by
 default. Direct them to an explicit scratch `--output`, use `--check`, or pass
@@ -223,11 +224,180 @@ def fetch_json(url: str) -> object:
 
 
 def truncate(text: str) -> str:
-    """Trim to MAX_DESC_LEN, appending ellipsis if cut."""
+    """Trim to MAX_DESC_LEN at a word boundary, appending an ellipsis if cut."""
     text = (text or "").strip()
     if len(text) > MAX_DESC_LEN:
-        text = text[:MAX_DESC_LEN].rstrip() + "…"
+        cut = text[:MAX_DESC_LEN]
+        if not text[MAX_DESC_LEN].isspace() and " " in cut:
+            cut = cut.rsplit(None, 1)[0]
+        text = cut.rstrip(" ,;:-") + "…"
     return text
+
+# ---------------------------------------------------------------------------
+# Cleaning
+#
+# npm fills a missing description with the start of the README, and some PyPI
+# summaries are template text. Without this step the app shows badge links, raw
+# HTML and "Add your description here" as if they described the package. An
+# entry that has nothing useful left is dropped: the app then shows its own
+# generic line, which is better than a fragment.
+# ---------------------------------------------------------------------------
+
+# Only page-layout tags. `<select>`, `<head>` or `<Scroller>` in a description
+# are the subject of the sentence, not markup.
+_LAYOUT_TAG = (
+    r"</?(?:a|b|br|center|div|em|h[1-6]|i|img|p|picture|source|span|strong|sub|sup)"
+    r"(?=[\s/>…]|$)[^>]*(?:>|$)"
+)
+_IMAGE = r"!\[[^\]]*(?:\](?:\([^)]*(?:\)|$)|\[[^\]]*(?:\]|$))?|$)"
+_LINK = r"\[([^\[\]]*)\]\([^)]*(?:\)|$)"
+_REFERENCE_LINK = r"\[([^\[\]]*)\]\[[^\]]*(?:\]|$)"
+_CONTROL = r"[\x00-\x1f\x7f\u2028\u2029]"
+
+# What may never reach the bundled file, whatever produced it.
+_FORBIDDEN_MARKUP = re.compile(f"{_LAYOUT_TAG}|!\\[|\\]\\(|{_CONTROL}")
+
+_PLACEHOLDERS = {
+    "", "unknown", "fixme", "todo", "tbd", "n/a", "none", "null", "undefined",
+    "test", "description", "no description", "package description",
+    "add your description here", "your description here", "a short description",
+    "a small example package", "my package", "my awesome package", "alias",
+    "readme", "placeholder", "coming soon", "wip",
+}
+
+# README openings that talk about the README or its tooling, not the package.
+_README_BOILERPLATE = re.compile(
+    r"^(?:"
+    r"this (?:library|project) was generated (?:with|using)\b"
+    r"|everything you need to build a svelte (?:library|project)\b"
+    r"|to see what versions are currently supported\b"
+    r"|(?:check out|read) the (?:new )?(?:docs|documentation)\b"
+    r"|docs here\b"
+    r"|please see \S+\.md\b"
+    r"|the source code and documentation for this package are in\b"
+    r"|see (?:the )?[^.]{0,60}\b(?:for more information|docs|documentation|readme)\b"
+    r"|getting started\b"
+    r"|`?(?:npm|yarn|pnpm|bun) (?:i|install|add)\b"
+    r"|\[!(?:warning|note|important|caution|tip)\]"
+    r"|import .+ from ['\"]"
+    r"|\|"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _is_name_echo(name: str, text: str) -> bool:
+    """True when the text only repeats the package name."""
+    def words(value: str) -> list[str]:
+        return [word for word in re.split(r"[\W_]+", value.lower()) if word]
+
+    spoken, named = words(text), words(name)
+    if set(spoken) <= set(named):
+        return True
+    return "".join(spoken) in {"".join(named), "".join(words(name.rpartition("/")[2]))}
+
+
+def clean_description(name: str, text: str) -> str:
+    """Return a one-line description, or "" when nothing useful is left.
+
+    Deterministic and idempotent: cleaning a cleaned text changes nothing.
+    """
+    text = text or ""
+    # A text cut by an older version of this script may end mid-word.
+    if len(text) == MAX_DESC_LEN + 1 and text.endswith("…") and " " in text:
+        text = text.rsplit(None, 1)[0].rstrip(" ,;:-") + "…"
+
+    text = re.sub(r"```.*?(?:```|$)", " ", text, flags=re.DOTALL)
+    # Drawn banners: lines made of nothing but symbols.
+    lines = re.split(r"[\r\n\u2028\u2029]+", text)
+    if len(lines) > 1:
+        lines = [line for line in lines if re.search(r"\w", line)]
+    text = " ".join(lines)
+    text = re.sub(_CONTROL, " ", text)
+
+    text = re.sub(_LAYOUT_TAG, " ", text)
+    text = re.sub(_IMAGE, " ", text)
+    text = re.sub(_LINK, r"\1", text)
+    text = re.sub(_REFERENCE_LINK, r"\1", text)
+    text = re.sub(r"[=\-]{4,}", " ", text)
+    text = re.sub(r"\*\*(\S(?:[^*]*\S)?)\*\*", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"^(?:(?:>|#{1,6}|[-*•])\s+)+", "", text)
+    text = truncate(text)
+
+    if text.lower().strip(" .!…-") in _PLACEHOLDERS:
+        return ""
+    if _is_name_echo(name, text) or _README_BOILERPLATE.match(text):
+        return ""
+    if re.fullmatch(r"\S*://\S*", text):
+        return ""
+    # The app is in English; a text mostly in another script tells its users
+    # less than the generic line does.
+    letters = [character for character in text if character.isalpha()]
+    english = [character for character in letters if character.isascii()]
+    if len(english) < 3 or len(english) * 2 < len(letters):
+        return ""
+    if _FORBIDDEN_MARKUP.search(text):
+        return ""
+    return text
+
+
+# Written by hand for tools people often install globally whose registry entry
+# is missing or unusable. Used only when the registry gives nothing.
+CURATED_DESCRIPTIONS: dict[str, str] = {
+    "npm:@anthropic-ai/claude-code": "Anthropic's Claude Code, an AI coding agent that works in your terminal.",
+    "npm:@github/copilot": "GitHub Copilot CLI, an AI coding agent for the terminal.",
+    "npm:@google/gemini-cli": "Google's Gemini CLI, an AI agent for the terminal.",
+    "npm:@infisical/cli": "The Infisical command-line tool, for fetching and managing app secrets.",
+    "npm:@modelcontextprotocol/inspector": "A visual tool for testing and debugging MCP servers.",
+    "npm:@openai/codex": "OpenAI's Codex CLI, an AI coding agent that runs in your terminal.",
+    "npm:@percy/cli": "The Percy command-line tool, for visual testing of websites.",
+    "npm:@playwright/mcp": "Lets AI agents control a web browser through Playwright.",
+    "npm:@vue/language-server": "The language server that gives code editors Vue support.",
+    "npm:bun": "A fast JavaScript runtime, package manager, bundler and test runner.",
+    "npm:corepack": "Manages which version of Yarn or pnpm each Node.js project uses.",
+    "npm:deno": "A runtime for JavaScript and TypeScript programs.",
+    "npm:firebase-tools": "The Firebase command-line tool, for managing and deploying Firebase projects.",
+    "npm:json-server": "Runs a fake REST API from a JSON file, for testing and prototypes.",
+    "npm:netlify-cli": "The Netlify command-line tool, for building and deploying sites to Netlify.",
+    "npm:opencode-ai": "opencode, an open-source AI coding agent for the terminal.",
+    "npm:pnpm": "A fast Node.js package manager that saves disk space by sharing packages.",
+    "npm:pyright": "Checks Python code for type errors.",
+    "npm:serve": "Serves a folder as a website on your own computer.",
+    "npm:vercel": "The Vercel command-line tool, for deploying sites and apps to Vercel.",
+    "npm:vue-router": "The official router for Vue.js.",
+    "npm:vue-tsc": "Checks types in Vue projects from the command line.",
+    "npm:wrangler": "The Cloudflare Workers command-line tool, for building and deploying Workers.",
+    "npm:yarn": "A package manager for Node.js projects.",
+}
+
+
+def clean_descriptions(
+    descriptions: dict[str, str],
+    *,
+    add_curated: bool = False,
+) -> dict[str, str]:
+    """Clean the registry-supplied entries.
+
+    A dropped entry falls back to its hand-written text. With `add_curated`,
+    hand-written entries the registry run never returned are added too; partial
+    runs leave them out so their output only holds what was asked for.
+
+    Homebrew reviews its own descriptions, so those are only made single-line.
+    """
+    result: dict[str, str] = {}
+    for key, text in descriptions.items():
+        manager, _, name = key.partition(":")
+        if manager in ("brew", "brewCask"):
+            cleaned = re.sub(r"\s+", " ", text).strip()
+        else:
+            cleaned = clean_description(name, text) or CURATED_DESCRIPTIONS.get(key, "")
+        if cleaned:
+            result[key] = cleaned
+    if add_curated:
+        for key, text in CURATED_DESCRIPTIONS.items():
+            result.setdefault(key, text)
+    return result
 
 # ---------------------------------------------------------------------------
 # Homebrew
@@ -343,7 +513,7 @@ def fetch_pypi(limit: int | None) -> dict[str, str]:
             summary = ((data.get("info") or {}).get("summary") or "").strip()
             if summary.lower() not in _bad_summaries:
                 key = f"pip:{normalize_pip(name)}"
-                result[key] = truncate(summary)
+                result[key] = summary
 
         if i % 500 == 0:
             print(
@@ -558,7 +728,7 @@ def fetch_npm(limit: int | None) -> dict[str, str]:
             desc = (data.get("description") or "").strip()
             if desc:
                 key = f"npm:{normalize_npm(name)}"
-                result[key] = truncate(desc)
+                result[key] = desc
 
         if i % 500 == 0:
             print(
@@ -594,6 +764,10 @@ def description_counts(descriptions: dict[str, str]) -> dict[str, int]:
         if len(description) > MAX_DESC_LEN + 1:
             raise CorpusValidationError(
                 f"description for {key!r} exceeds the {MAX_DESC_LEN}-character limit"
+            )
+        if manager in ("pip", "npm") and _FORBIDDEN_MARKUP.search(description):
+            raise CorpusValidationError(
+                f"description for {key!r} contains HTML, a badge, a link or a line break"
             )
         if manager == "pip" and name != normalize_pip(name):
             raise CorpusValidationError(f"pip key is not PEP 503 normalized: {key!r}")
@@ -707,6 +881,24 @@ def write_corpus_atomic(corpus: dict[str, object], output: Path) -> None:
             temporary_path.unlink(missing_ok=True)
 
 
+def clean_existing(output: Path) -> int:
+    """Re-clean a corpus on disk. Touches no network and keeps its date."""
+    try:
+        with open(output, encoding="utf-8") as file:
+            corpus = json.load(file)
+        before = corpus["descriptions"]
+        cleaned = clean_descriptions(before, add_curated=True)
+        write_corpus_atomic(build_corpus(cleaned, generated=corpus["generated"]), output)
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, CorpusValidationError) as exc:
+        print(f"ERROR: could not clean {output}: {exc}", file=sys.stderr)
+        return 1
+    dropped = sum(1 for key in before if key not in cleaned)
+    added = sum(1 for key in cleaned if key not in before)
+    changed = sum(1 for key in cleaned if key in before and cleaned[key] != before[key])
+    print(f"✓ {len(cleaned)} descriptions: {changed} cleaned, {dropped} dropped, {added} added")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -744,6 +936,14 @@ def _argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--clean-existing",
+        action="store_true",
+        help=(
+            "Re-apply the cleaning rules to the existing output corpus without "
+            "fetching anything. Its generation date is kept."
+        ),
+    )
+    parser.add_argument(
         "--allow-partial",
         action="store_true",
         help=(
@@ -773,6 +973,11 @@ def main(argv: list[str] | None = None) -> int:
             "use --output PATH, --check, or explicitly pass --allow-partial"
         )
 
+    if args.clean_existing:
+        if partial or args.check:
+            parser.error("--clean-existing cannot be combined with other modes")
+        return clean_existing(output)
+
     descriptions: dict[str, str] = {}
 
     # Homebrew is always fetched — it's bulk and fast.
@@ -783,6 +988,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.no_npm:
         descriptions.update(fetch_npm(args.limit))
+
+    descriptions = clean_descriptions(descriptions, add_curated=not partial)
 
     try:
         corpus = build_corpus(descriptions)
