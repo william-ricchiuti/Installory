@@ -32,7 +32,8 @@ public struct GeneratedReinstallScript: Sendable {
 /// a common essential is harmless.
 ///
 /// Version fidelity per manager:
-/// - pip / npm / pipx / gem: pins the exact recorded version.
+/// - pip / npm / pipx / gem: pins the exact recorded version. Without one, a note.
+/// - npm rows from pnpm or Bun: `pnpm add -g` or `bun add -g`.
 /// - pip on a Homebrew or uv Python: emits guidance, because pip refuses to change those.
 /// - uv: emits manual-review guidance because snapshots do not retain full receipts.
 /// - cargo: preserves the recorded registry, git revision, or local path; registry
@@ -51,7 +52,10 @@ public struct ReinstallScriptGenerator: Sendable {
         guard onAnotherMac else { return generate(missing: missing, moves: [:]) }
         var seen: Set<String> = []
         let portable = missing.compactMap { entry -> MissingPackage? in
-            guard [.pip, .npm, .gem].contains(entry.manager) else { return entry }
+            // pnpm and Bun commands don't name a folder, so those rows stay as they are.
+            guard [.pip, .npm, .gem].contains(entry.manager),
+                  ManagerBinaryResolver.otherNodeManager(forQualifier: entry.package.qualifier) == nil
+            else { return entry }
             let package = SnapshotPackage(
                 name: entry.package.name,
                 version: entry.package.version,
@@ -234,6 +238,16 @@ public struct ReinstallScriptGenerator: Sendable {
             appendManual("# \(shellCommentText(mp.package.name)): this name starts with \"-\", so a command would read it as an option.")
             return
         }
+        // `npm link` and hand-made packages have no version on record. The registry's package
+        // of that name may be somebody else's, so don't install it unasked.
+        let version = mp.package.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if [.pip, .npm, .pipx, .cargo, .gem].contains(mp.manager), version.isEmpty || version == "unknown" {
+            appendManual(
+                "# \(shellCommentText(mp.package.name)): no version was recorded, so it may have come from a "
+                    + "folder on this Mac and not from the public package list. Install it again by hand."
+            )
+            return
+        }
         switch mp.manager {
         case .mas:
             appendManual("# \(shellCommentText(mp.package.name)): reinstall from the Mac App Store (no CLI reinstall path)")
@@ -264,6 +278,10 @@ public struct ReinstallScriptGenerator: Sendable {
 
         case .npm:
             let spec = "\(mp.package.name)@\(mp.package.version)"
+            if let owner = ManagerBinaryResolver.otherNodeManager(forQualifier: mp.package.qualifier) {
+                appendCommand("\(owner.rawValue) add -g \(shellArgument(spec))")
+                return
+            }
             let cmd = ManagerBinaryResolver.npmGlobalCommand(
                 "install",
                 target: spec,

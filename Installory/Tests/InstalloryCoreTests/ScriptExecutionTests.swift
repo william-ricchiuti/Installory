@@ -19,7 +19,7 @@ struct ScriptExecutionTests {
         var home: URL { root.appendingPathComponent("home dir") }
         private var logFile: URL { root.appendingPathComponent("log") }
 
-        init(managers: [String] = ["brew", "npm", "cargo", "pipx", "uv", "gem", "code"]) throws {
+        init(managers: [String] = ["brew", "npm", "cargo", "pipx", "uv", "gem", "code", "volta", "pnpm", "bun"]) throws {
             root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("installory-run-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -84,10 +84,12 @@ struct ScriptExecutionTests {
         )
     }
 
-    private func missing(_ manager: PackageManager, _ name: String, _ qualifier: String? = nil) -> MissingPackage {
+    private func missing(
+        _ manager: PackageManager, _ name: String, _ qualifier: String? = nil, version: String = "1.0.0"
+    ) -> MissingPackage {
         MissingPackage(
             manager: manager,
-            package: SnapshotPackage(name: name, version: "1.0.0", qualifier: qualifier, isExplicit: true)
+            package: SnapshotPackage(name: name, version: version, qualifier: qualifier, isExplicit: true)
         )
     }
 
@@ -99,7 +101,7 @@ struct ScriptExecutionTests {
         ]).scriptText
         let result = try box.run(shell, script, failing: "aaa bbb")
         #expect(result.status == 1)
-        #expect(box.log == ["brew uninstall aaa", "brew uninstall bbb", "brew uninstall ccc", "cargo uninstall ddd"])
+        #expect(box.log == ["brew uninstall --formula aaa", "brew uninstall --formula bbb", "brew uninstall --formula ccc", "cargo uninstall ddd"])
         #expect(result.output.contains("These steps failed:\n  Homebrew Formulae: aaa\n  Homebrew Formulae: bbb\n"))
         #expect(!result.output.contains("Done."))
 
@@ -216,6 +218,100 @@ struct ScriptExecutionTests {
         }
     }
 
+    @Test("running a cleanup twice doesn't remove a cask that shares a formula's name", arguments: shells)
+    func formulaNeverFallsBackToCask(shell: String) throws {
+        let box = try Sandbox(managers: [])
+        // Like the real brew: without --formula or --cask it takes whichever one is installed.
+        try box.addTool("bin/brew", body: #"""
+        cd "$(dirname "$0")/.."; shift
+        case "$1" in --formula) kinds=formula; shift;; --cask) kinds=cask; shift;; *) kinds="formula cask";; esac
+        for kind in $kinds; do [ -e "$kind-$1" ] && { rm "$kind-$1"; exit 0; }; done
+        exit 1
+        """#)
+        for kind in ["formula", "cask"] {
+            try "".write(to: box.root.appendingPathComponent("\(kind)-docker"), atomically: true, encoding: .utf8)
+        }
+        let script = ScriptGenerator().generate(packages: [package(.brew, "docker")]).scriptText
+        #expect(try box.run(shell, script).status == 0)
+        #expect(try box.run(shell, script).status == 1)
+        #expect(FileManager.default.fileExists(atPath: box.root.appendingPathComponent("cask-docker").path))
+        #expect(!FileManager.default.fileExists(atPath: box.root.appendingPathComponent("formula-docker").path))
+    }
+
+    @Test("pipx removes the copy in the folder the row came from", arguments: shells)
+    func pipxUsesTheRightHome(shell: String) throws {
+        let box = try Sandbox(managers: [])
+        try box.addTool("bin/pipx", body: #"echo "home=$PIPX_HOME args=$*""#)
+        let result = try box.run(shell, ScriptGenerator().generate(packages: [
+            package(.pipx, "black", qualifier: "/Users/x/Library/Application Support/pipx/venvs/black"),
+            package(.pipx, "black", qualifier: "/Users/x/.local/pipx/venvs/black"),
+        ]).scriptText)
+        #expect(result.status == 0)
+        #expect(result.output.contains("\nhome=/Users/x/.local/pipx args=uninstall black\n"))
+        #expect(result.output.contains("\nhome=/Users/x/Library/Application Support/pipx args=uninstall black\n"))
+    }
+
+    @Test("global packages in folders without a Node of their own", arguments: shells)
+    func nodeFoldersWithoutNpm(shell: String) throws {
+        let box = try Sandbox()
+        let volta = "/Users/x/.volta/tools/image/packages"
+        let rows = [
+            package(.npm, "cowsay", qualifier: "/Users/x/.npm-global/lib/node_modules"),
+            package(.npm, "old", qualifier: "/Users/x/.asdf/installs/nodejs/18.1.0/.npm/lib/node_modules"),
+            package(.npm, "@angular/cli", qualifier: "\(volta)/@angular/cli/lib/node_modules"),
+        ]
+        #expect(try box.run(shell, ScriptGenerator().generate(packages: rows).scriptText).status == 0)
+        #expect(Set(box.log) == [
+            "npm uninstall -g cowsay --prefix /Users/x/.npm-global",
+            "npm uninstall -g old --prefix /Users/x/.asdf/installs/nodejs/18.1.0/.npm",
+            "volta uninstall @angular/cli",
+        ])
+        #expect(try box.run(shell, ReinstallScriptGenerator().generate(removing: rows).scriptText).status == 0)
+        #expect(Set(box.log) == [
+            "npm install -g cowsay@1.0.0 --prefix /Users/x/.npm-global",
+            "npm install -g old@1.0.0 --prefix /Users/x/.asdf/installs/nodejs/18.1.0/.npm",
+            "volta install @angular/cli@1.0.0",
+        ])
+    }
+
+    @Test("pnpm and Bun packages go back with pnpm and Bun", arguments: shells)
+    func pnpmAndBunRestore(shell: String) throws {
+        let box = try Sandbox()
+        let rows = [
+            missing(.npm, "eslint", "/Users/x/Library/pnpm/global/5/node_modules"),
+            missing(.npm, "prettier", "/Users/x/.bun/install/global/node_modules"),
+        ]
+        for anotherMac in [false, true] {
+            let script = ReinstallScriptGenerator().generate(missing: rows, onAnotherMac: anotherMac).scriptText
+            #expect(try box.run(shell, script).status == 0)
+            #expect(Set(box.log) == ["pnpm add -g eslint@1.0.0", "bun add -g prettier@1.0.0"])
+        }
+    }
+
+    @Test("a package without a recorded version is named, not guessed", arguments: shells)
+    func unknownVersionIsNotInstalled(shell: String) throws {
+        let box = try Sandbox()
+        let result = try box.run(shell, ReinstallScriptGenerator().generate(missing: [
+            missing(.npm, "my-tool", "/opt/homebrew/lib/node_modules", version: "unknown"),
+            missing(.pip, "local-lib", "/Users/x/venv/bin/python3", version: ""),
+            missing(.brew, "jq", version: ""),
+        ]).scriptText)
+        #expect(result.status == 0)
+        #expect(box.log == ["brew install jq"])
+        #expect(result.output.contains("Not restored: my-tool unknown"))
+        #expect(result.output.contains("Not restored: local-lib"))
+    }
+
+    @Test("ticked essentials that stay are named when the script runs", arguments: shells)
+    func denylistedItemsAreNamed(shell: String) throws {
+        let box = try Sandbox()
+        let script = ScriptGenerator().generate(packages: [package(.brew, "git"), package(.brew, "$(touch HIT)")])
+        #expect(script.warnedDenylisted.map(\.name) == ["git"])
+        let result = try box.run(shell, script.scriptText)
+        #expect(box.log == ["brew uninstall --formula $(touch HIT)"])
+        #expect(result.output.contains("Not removed: git (Homebrew Formulae)."))
+    }
+
     // MARK: - Pasting
 
     @Test("the text for the clipboard runs the script in every shell", arguments: shells)
@@ -223,7 +319,7 @@ struct ScriptExecutionTests {
         let box = try Sandbox()
         let script = ScriptGenerator().generate(packages: [package(.brew, "it's"), package(.cargo, "ddd")])
         let result = try box.run(shell, script.pasteableText, failing: "ddd")
-        #expect(box.log == ["brew uninstall it's", "cargo uninstall ddd"])
+        #expect(box.log == ["brew uninstall --formula it's", "cargo uninstall ddd"])
         #expect(result.status == 1)
         #expect(result.output.contains("These steps failed:\n  Cargo (Rust): ddd\n"))
     }

@@ -31,10 +31,10 @@ public enum ManagerBinaryResolver {
     /// nvm versions, Volta images — has the shape `<prefix>/lib/node_modules`, so the
     /// colocated client is `<prefix>/bin/npm`.
     ///
-    /// Returns the ambient `"npm"` when there is no qualifier, or when the qualifier
-    /// does not have that shape.
+    /// Returns the ambient `"npm"` when there is no qualifier, when the qualifier does
+    /// not have that shape, or when the folder only holds packages and no Node.
     public static func npm(forQualifier qualifier: String?) -> String {
-        guard let prefix = nodePrefix(forQualifier: qualifier) else { return "npm" }
+        guard let prefix = nodePrefix(forQualifier: qualifier), hasOwnNpm(prefix) else { return "npm" }
         return prefix.appendingPathComponent("bin/npm").path
     }
 
@@ -44,10 +44,43 @@ public enum ManagerBinaryResolver {
     /// `#!/usr/bin/env node`, and npm takes its global folder from the Node that runs
     /// it, which is whichever one is first on `PATH`. So the matching Node goes first
     /// on `PATH`, and `--prefix` names the folder in case `~/.npmrc` sets another one.
+    ///
+    /// Volta keeps its own record of every global package, so npm can't add or remove
+    /// one there. `volta install` and `volta uninstall` take the same words.
     static func npmGlobalCommand(_ verb: String, target: String, qualifier: String?) -> String {
+        if let home = voltaHome(forPackageQualifier: qualifier) {
+            return "VOLTA_HOME=\(shellArgument(home)) volta \(verb) \(shellArgument(target))"
+        }
         let command = "\(shellArgument(npm(forQualifier: qualifier))) \(verb) -g \(shellArgument(target))"
-        guard let prefix = nodePrefix(forQualifier: qualifier)?.path else { return command }
+        guard let folder = nodePrefix(forQualifier: qualifier) else { return command }
+        let prefix = folder.path
+        guard hasOwnNpm(folder) else { return "\(command) --prefix \(shellArgument(prefix))" }
         return "PATH=\(shellArgument(prefix + "/bin")):\"$PATH\" \(command) --prefix \(shellArgument(prefix))"
+    }
+
+    /// The other tools whose global packages are listed among the npm rows.
+    enum OtherNodeManager: String {
+        case pnpm, bun
+    }
+
+    /// pnpm or Bun, when the recorded folder is one of theirs.
+    static func otherNodeManager(forQualifier qualifier: String?) -> OtherNodeManager? {
+        guard let path = normalized(qualifier)?.path else { return nil }
+        if path.contains("/pnpm/global/") { return .pnpm }
+        if path.hasSuffix("/.bun/install/global/node_modules") { return .bun }
+        return nil
+    }
+
+    /// The `brew` that owns a formula or cask. A Mac moved over from Intel can have two
+    /// Homebrews, and the one first on `PATH` doesn't know the other one's packages.
+    static func brew(forInstallPath path: URL?) -> String {
+        guard let path = path?.standardizedFileURL.path else { return "brew" }
+        for prefix in ["/opt/homebrew", "/usr/local"] {
+            for folder in ["Cellar", "Caskroom"] where path.hasPrefix("\(prefix)/\(folder)/") {
+                return "\(prefix)/bin/brew"
+            }
+        }
+        return "brew"
     }
 
     /// How a `gem` command should be scoped to a particular Ruby installation.
@@ -103,6 +136,19 @@ public enum ManagerBinaryResolver {
 
         let prefix = lib.deletingLastPathComponent()
         return prefix.path == "/" ? nil : prefix
+    }
+
+    /// False for folders that only hold packages: `~/.npm-global`, which npm's docs
+    /// suggest, and the `.npm` folder older asdf versions keep next to each Node.
+    private static func hasOwnNpm(_ prefix: URL) -> Bool {
+        ![".npm-global", ".npm"].contains(prefix.lastPathComponent)
+    }
+
+    /// `~/.volta/tools/image/packages/<name>/lib/node_modules` → `~/.volta`
+    private static func voltaHome(forPackageQualifier qualifier: String?) -> String? {
+        guard let path = normalized(qualifier)?.path,
+              let image = path.range(of: "/.volta/tools/image/packages/") else { return nil }
+        return path[..<image.lowerBound] + "/.volta"
     }
 
     private static func gemClient(prefix: URL, gemRoot: URL) -> String {

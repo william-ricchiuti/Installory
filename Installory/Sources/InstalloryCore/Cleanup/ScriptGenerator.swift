@@ -476,6 +476,10 @@ public struct ScriptGenerator: Sendable {
         out.append(bar)
 
         for pkg in packages {
+            let group = shellGroupLabel(fromHeader: sectionHeader(for: pkg.manager))
+            out.append(shellNoticeLine(
+                "Not removed: \(pkg.name) (\(group)). Other software often needs it, so its line is commented out."
+            ))
             let reasonSuffix = denylist.reason(for: pkg)
                 .map { "  # reason: \(shellCommentText($0))" } ?? ""
             if pkg.manager == .mas {
@@ -495,9 +499,11 @@ public struct ScriptGenerator: Sendable {
         let name = shellArgument(pkg.name)
         switch pkg.manager {
         case .brew:
-            return "brew uninstall \(name)"
+            // `--formula`, because brew falls back to a cask of the same name (docker) when
+            // the formula is gone, for example when the script is run a second time.
+            return "\(shellArgument(ManagerBinaryResolver.brew(forInstallPath: pkg.installPath))) uninstall --formula \(name)"
         case .brewCask:
-            return "brew uninstall --cask \(name)"
+            return "\(shellArgument(ManagerBinaryResolver.brew(forInstallPath: pkg.installPath))) uninstall --cask \(name)"
         case .pip:
             let interpreter = pkg.qualifier ?? "python3"
             if Self.isProtectedPython(pkg.qualifier) {
@@ -518,7 +524,11 @@ public struct ScriptGenerator: Sendable {
         case .pipx:
             let environment = PipxEnvironmentIdentity.environmentName(from: pkg.qualifier)
                 ?? pkg.name
-            return "pipx uninstall \(shellArgument(environment))"
+            let command = "pipx uninstall \(shellArgument(environment))"
+            // pipx has moved its folder over the years, so a Mac can have two of them with
+            // the same tool in both. Name the one this row came from.
+            guard let home = PipxEnvironmentIdentity.home(from: pkg.qualifier) else { return command }
+            return "PIPX_HOME=\(shellArgument(home)) \(command)"
         case .uv:
             guard let target = UvToolEnvironmentIdentity.target(from: pkg.qualifier) else {
                 let recordedEnvironment = pkg.qualifier.map(shellCommentText)
@@ -859,6 +869,15 @@ enum PipxEnvironmentIdentity {
             .standardizedFileURL
             .lastPathComponent
         return environmentName.isEmpty ? nil : environmentName
+    }
+
+    /// The pipx home an environment sits in: `<home>/venvs/<environment>`.
+    static func home(from qualifier: String?) -> String? {
+        guard let qualifier, environmentName(from: qualifier) != nil else { return nil }
+        let venvs = URL(fileURLWithPath: qualifier).standardizedFileURL.deletingLastPathComponent()
+        guard venvs.lastPathComponent == "venvs" else { return nil }
+        let home = venvs.deletingLastPathComponent().path
+        return home == "/" ? nil : home
     }
 
     static func reinstallTarget(

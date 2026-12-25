@@ -68,8 +68,8 @@ struct ScriptGeneratorTests {
         let result = generator.generate(packages: [pkg])
         let script = result.scriptText
 
-        #expect(script.contains(#"echo "→ brew uninstall jq""#))
-        #expect(lines(of: script).contains("brew uninstall jq"))
+        #expect(script.contains(#"echo "→ brew uninstall --formula jq""#))
+        #expect(lines(of: script).contains("brew uninstall --formula jq"))
         #expect(script.contains("# === Homebrew Formulae ==="))
     }
 
@@ -162,7 +162,7 @@ struct ScriptGeneratorTests {
         #expect(!script.contains("/usr/bin/python3"))
 
         // Normal package must appear
-        #expect(script.contains("brew uninstall jq"))
+        #expect(script.contains("brew uninstall --formula jq"))
 
         // Return value must capture the skipped package
         #expect(result.skippedReadOnly.count == 1)
@@ -178,15 +178,15 @@ struct ScriptGeneratorTests {
         let scriptLines = lines(of: script)
 
         // No active command for git
-        #expect(!scriptLines.contains("brew uninstall git"))
+        #expect(!scriptLines.contains("brew uninstall --formula git"))
         // Echo line for git must not appear either
-        #expect(!script.contains(#"echo "→ brew uninstall git""#))
+        #expect(!script.contains(#"echo "→ brew uninstall --formula git""#))
 
         // The WARNING banner must appear
         #expect(script.contains("WARNING"))
 
         // The commented command must appear (with reason)
-        #expect(script.contains("# brew uninstall git"))
+        #expect(script.contains("# brew uninstall --formula git"))
         #expect(script.contains("reason:"))
 
         // Return value
@@ -202,7 +202,7 @@ struct ScriptGeneratorTests {
         let result = defaultGenerator.generate(packages: [jq, git])
         let script = result.scriptText
 
-        let activePos  = script.range(of: "brew uninstall jq")
+        let activePos  = script.range(of: "brew uninstall --formula jq")
         let warningPos = script.range(of: "WARNING")
 
         // Both must be present
@@ -219,8 +219,8 @@ struct ScriptGeneratorTests {
         let result = defaultGenerator.generate(packages: [py312])
         #expect(result.warnedDenylisted.count == 1)
         #expect(result.warnedDenylisted[0].name == "python@3.12")
-        #expect(!result.scriptText.contains("brew uninstall python@3.12\n"))
-        #expect(result.scriptText.contains("# brew uninstall python@3.12"))
+        #expect(!result.scriptText.contains("brew uninstall --formula python@3.12\n"))
+        #expect(result.scriptText.contains("# brew uninstall --formula python@3.12"))
     }
 
     // MARK: - Dependency-aware ordering
@@ -233,8 +233,8 @@ struct ScriptGeneratorTests {
         let result = generator.generate(packages: [appA, libB])
         let script = result.scriptText
 
-        let posA = script.range(of: "brew uninstall app-a")
-        let posB = script.range(of: "brew uninstall lib-b")
+        let posA = script.range(of: "brew uninstall --formula app-a")
+        let posB = script.range(of: "brew uninstall --formula lib-b")
 
         #expect(posA != nil)
         #expect(posB != nil)
@@ -249,8 +249,8 @@ struct ScriptGeneratorTests {
         let pkgB = makePackage(manager: .brew, name: "tree")
         let result = generator.generate(packages: [pkgA, pkgB])
         let script = result.scriptText
-        #expect(script.contains("brew uninstall htop"))
-        #expect(script.contains("brew uninstall tree"))
+        #expect(script.contains("brew uninstall --formula htop"))
+        #expect(script.contains("brew uninstall --formula tree"))
     }
 
     @Test func dependencyCycleEmitsWarningComment() {
@@ -261,8 +261,8 @@ struct ScriptGeneratorTests {
         let script = result.scriptText
         #expect(script.contains("# WARNING: dependency cycle detected"))
         // Both packages must still appear
-        #expect(script.contains("brew uninstall cycler-a"))
-        #expect(script.contains("brew uninstall cycler-b"))
+        #expect(script.contains("brew uninstall --formula cycler-a"))
+        #expect(script.contains("brew uninstall --formula cycler-b"))
     }
 
     @Test("PERF25-010: large dependency ordering uses a deterministic logarithmic ready queue")
@@ -286,8 +286,8 @@ struct ScriptGeneratorTests {
 
         func uninstallNames(from packages: [Package]) -> [String] {
             lines(of: generator.generate(packages: packages).scriptText)
-                .filter { $0.hasPrefix("brew uninstall ") }
-                .map { String($0.dropFirst("brew uninstall ".count)) }
+                .filter { $0.hasPrefix("brew uninstall --formula ") }
+                .map { String($0.dropFirst("brew uninstall --formula ".count)) }
         }
 
         let firstOrder = uninstallNames(from: packages)
@@ -369,7 +369,7 @@ struct ScriptGeneratorTests {
             makePackage(manager: .brew, name: "jq"), makePackage(manager: .cargo, name: "bat"),
         ])
         let all = lines(of: result.scriptText)
-        for (command, label) in [("brew uninstall jq", "Homebrew Formulae: jq"), ("cargo uninstall bat", "Cargo (Rust): bat")] {
+        for (command, label) in [("brew uninstall --formula jq", "Homebrew Formulae: jq"), ("cargo uninstall bat", "Cargo (Rust): bat")] {
             let index = all.firstIndex(of: command)
             #expect(index.map { all[$0 + 1] } == "[ $? -eq 0 ] || failed+=('\(label)')")
         }
@@ -383,7 +383,7 @@ struct ScriptGeneratorTests {
     @Test func shellArgumentsQuoteUnsafePackageNames() {
         let pkg = makePackage(manager: .brew, name: "weird package'$(rm -rf ~)")
         let result = generator.generate(packages: [pkg])
-        #expect(lines(of: result.scriptText).contains(#"brew uninstall 'weird package'\''$(rm -rf ~)'"#))
+        #expect(lines(of: result.scriptText).contains(#"brew uninstall --formula 'weird package'\''$(rm -rf ~)'"#))
     }
 
     // MARK: - CORE25-003 / SEC25-003: comment injection
@@ -401,7 +401,7 @@ struct ScriptGeneratorTests {
     func echoPreviewNeutralizesTerminalControlSequences() {
         let unsafe = CharacterSet.controlCharacters.union(.newlines)
         let preview = shellEchoLine(
-            for: "brew uninstall 'tool\u{001B}]52;c;Y2xpcGJvYXJk\u{0007}\nnext'"
+            for: "brew uninstall --formula 'tool\u{001B}]52;c;Y2xpcGJvYXJk\u{0007}\nnext'"
         )
 
         #expect(preview.contains("tool ]52;c;Y2xpcGJvYXJk  next"))
@@ -456,7 +456,7 @@ struct ScriptGeneratorTests {
             makePackage(manager: .brew, name: packageName),
         ]).scriptText
 
-        #expect(script.contains("# brew uninstall 'essential printf COMMAND_PWNED'  # reason: needed printf REASON_PWNED "))
+        #expect(script.contains("# brew uninstall --formula 'essential printf COMMAND_PWNED'  # reason: needed printf REASON_PWNED "))
         #expect(!lines(of: script).contains(where: { $0.hasPrefix("printf COMMAND_PWNED") }))
         #expect(!lines(of: script).contains(where: { $0.hasPrefix("printf REASON_PWNED") }))
     }
@@ -465,7 +465,7 @@ struct ScriptGeneratorTests {
 
     @Test func removalCommandBrewFormula() {
         let pkg = makePackage(manager: .brew, name: "jq")
-        #expect(generator.removalCommand(for: pkg) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall jq")
+        #expect(generator.removalCommand(for: pkg) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --formula jq")
     }
 
     @Test func removalCommandBrewCask() {
@@ -503,7 +503,7 @@ struct ScriptGeneratorTests {
             name: "black",
             qualifier: "/Users/tester/.local/share/pipx/venvs/black"
         )
-        #expect(generator.removalCommand(for: pkg) == "pipx uninstall black")
+        #expect(generator.removalCommand(for: pkg) == "PIPX_HOME=/Users/tester/.local/share/pipx pipx uninstall black")
     }
 
     @Test("CORE25-004: same-name suffixed pipx installs have distinct exact uninstall targets")
@@ -516,14 +516,14 @@ struct ScriptGeneratorTests {
         ]
 
         let commands = lines(of: generator.generate(packages: packages).scriptText)
-            .filter { $0.hasPrefix("pipx uninstall ") }
+            .filter { $0.contains(" pipx uninstall ") && !$0.hasPrefix("echo") }
 
         #expect(commands == [
-            "pipx uninstall black-3-11",
-            "pipx uninstall black-3-12",
+            "PIPX_HOME=/Users/tester/.local/share/pipx pipx uninstall black-3-11",
+            "PIPX_HOME=/Users/tester/.local/share/pipx pipx uninstall black-3-12",
         ])
-        #expect(generator.removalCommand(for: packages[0]) == "pipx uninstall black-3-12")
-        #expect(generator.removalCommand(for: packages[1]) == "pipx uninstall black-3-11")
+        #expect(generator.removalCommand(for: packages[0]) == "PIPX_HOME=/Users/tester/.local/share/pipx pipx uninstall black-3-12")
+        #expect(generator.removalCommand(for: packages[1]) == "PIPX_HOME=/Users/tester/.local/share/pipx pipx uninstall black-3-11")
     }
 
     @Test("CORE25-004: pipx environment targets are shell quoted end-to-end")
@@ -536,7 +536,7 @@ struct ScriptGeneratorTests {
         )
 
         #expect(generator.removalCommand(for: package)
-            == #"pipx uninstall 'black-qa'\''$(touch PWNED)'"#)
+            == #"PIPX_HOME=/Users/tester/.local/share/pipx pipx uninstall 'black-qa'\''$(touch PWNED)'"#)
     }
 
     @Test func removalCommandCargo() {
@@ -976,7 +976,7 @@ struct ScriptGeneratorTrashTests {
         let pkg = makePackage(manager: .brew, name: "jq")
         let script = generator.generate(packages: [pkg], strategy: .trash).scriptText
 
-        #expect(script.contains("brew uninstall jq"))
+        #expect(script.contains("brew uninstall --formula jq"))
         #expect(!script.contains("$HOME/.Trash/installory-"))
         #expect(!script.contains("mkdir -p"))
     }

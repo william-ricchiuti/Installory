@@ -41,6 +41,20 @@ struct ManagerBinaryResolverTests {
         #expect(ManagerBinaryResolver.npm(forQualifier: "/lib/node_modules") == "npm")
     }
 
+    // MARK: - brew
+
+    @Test("brew comes from the Homebrew that holds the package")
+    func brewFollowsInstallPath() {
+        func brew(_ path: String?) -> String {
+            ManagerBinaryResolver.brew(forInstallPath: path.map { URL(fileURLWithPath: $0) })
+        }
+        #expect(brew("/opt/homebrew/Cellar/jq/1.7") == "/opt/homebrew/bin/brew")
+        #expect(brew("/usr/local/Cellar/jq/1.7") == "/usr/local/bin/brew")
+        #expect(brew("/usr/local/Caskroom/iina/1.3") == "/usr/local/bin/brew")
+        #expect(brew("/Users/w/homebrew/Cellar/jq/1.7") == "brew")
+        #expect(brew(nil) == "brew")
+    }
+
     // MARK: - gem
 
     @Test("gem resolves the client colocated with an rbenv specifications dir")

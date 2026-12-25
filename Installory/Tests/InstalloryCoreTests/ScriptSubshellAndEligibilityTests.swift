@@ -75,7 +75,7 @@ struct ScriptSubshellTests {
         let lines = scriptLines(text)
         let open = lines.firstIndex(of: "(")!
         let snapshotLine = lines.firstIndex { $0.contains(snapshot.id.uuidString) }!
-        let command = lines.firstIndex(of: "brew uninstall jq")!
+        let command = lines.firstIndex(of: "brew uninstall --formula jq")!
         let denylistBanner = lines.firstIndex { $0.contains("commonly depended on") }!
         #expect(snapshotLine < open)
         #expect(command > open)
