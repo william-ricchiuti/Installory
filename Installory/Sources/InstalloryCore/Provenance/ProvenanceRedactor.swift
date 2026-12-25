@@ -117,28 +117,26 @@ public struct ProvenanceRedactor: Sendable {
     }
 
     public func redactPath(_ path: String) -> String {
-        redactText(path, maximumLength: 512)
+        // The whole text is one path, so a space can only be part of a name.
+        let short = replacing(#"^/(?:Users|home)/(?!Shared(?:/|$))[^/]+(?=/|$)"#, in: path, with: "~")
+        return redactText(short, maximumLength: 512)
     }
 
     private func minimizeHomePaths(in text: String) -> String {
-        var value = text
-        if homePath != "/" && !homePath.isEmpty {
-            let escapedHome = NSRegularExpression.escapedPattern(for: homePath)
-            value = replacing("\(escapedHome)(?=/|$)", in: value, with: "~")
-        }
+        var value = HomePathRedactor(homeDirectory: URL(fileURLWithPath: homePath)).redact(text: text)
         // Also protect evidence imported from another account or an older Mac.
-        // A user name may contain spaces (`/Users/John Smith/…`): allow up to
-        // three space-separated words when a `/` follows directly.
+        // `/Users/Shared` belongs to nobody.
+        let folder = #"(?<![A-Za-z0-9._~-])/(?:Users|home)/(?!Shared\b)"#
+        // A user name may contain spaces. In quotes everything up to the next
+        // `/` or the closing quote is the name; without quotes a space must be
+        // escaped or be followed by a capital (`/Users/John Smith/…`).
+        let quoted = #"(?<=")"# + folder + #"[^/"\r\n]{1,80}+|(?<=')"# + folder + #"[^/'\r\n]{1,80}+"#
+        value = replacing(quoted, in: value, with: "~")
+        let nameCharacter = #"[^/\s"'`;&|()<>,:*\\]"#
         value = replacing(
-            #"(?<![A-Za-z0-9._-])/(?:Users|home)/[^/\s\"']+(?: [^/\s\"']+){1,3}(?=/)"#,
-            in: value,
-            with: "~"
+            folder + nameCharacter + #"{1,80}(?:\\? [A-Z]"# + nameCharacter + #"{0,80}){1,3}(?=/)"#, in: value, with: "~"
         )
-        return replacing(
-            #"(?<![A-Za-z0-9._-])/(?:Users|home)/[^/\s\"']+(?=/|$)"#,
-            in: value,
-            with: "~"
-        )
+        return replacing(folder + #"(?:"# + nameCharacter + #"|\\ ){1,80}"#, in: value, with: "~")
     }
 
     private func replacing(_ pattern: String, in value: String, with template: String) -> String {

@@ -21,24 +21,29 @@ public struct HomePathRedactor: Sendable, Equatable {
 
     public func display(path: String) -> String {
         guard homePath.count > 1 else { return path }
-        if path == homePath { return "~" }
-        if path.hasPrefix(homePath + "/") {
-            return "~" + path.dropFirst(homePath.count)
-        }
-        return path
+        // macOS paths ignore case: `/users/me` is the same folder.
+        guard let match = path.range(of: homePath, options: [.anchored, .caseInsensitive]) else { return path }
+        let rest = path[match.upperBound...]
+        return rest.isEmpty || rest.hasPrefix("/") ? "~" + rest : path
     }
 
     /// Replaces every occurrence of the home path inside free text (for
     /// example a rendered Markdown report). Only whole-path matches are
-    /// replaced: `/Users/a` is not touched inside `/Users/ab`.
+    /// replaced: `/Users/a` is not touched inside `/Users/ab` or inside
+    /// `/Volumes/B/Users/a`. Also covers Claude Code's folder naming
+    /// (`-Users-a-code`), which spells the path with dashes.
     public func redact(text: String) -> String {
-        guard homePath.count > 1, text.contains(homePath) else { return text }
-        let escaped = NSRegularExpression.escapedPattern(for: homePath)
-        guard let regex = try? NSRegularExpression(pattern: escaped + #"(?=$|[/\s'"`)\]|,;:])"#,
-                                                   options: [.anchorsMatchLines]) else {
-            return text
+        guard homePath.count > 1 else { return text }
+        let end = #"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"#
+        let path = #"(?:(?<![A-Za-z0-9_./~-])|(?<=file://))"# + NSRegularExpression.escapedPattern(for: homePath) + end
+        let dashed = String(homePath.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+        let folder = "(?<![A-Za-z0-9_-])" + NSRegularExpression.escapedPattern(for: dashed) + "(?![A-Za-z0-9_])"
+        var value = text
+        for pattern in [path, folder] {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+            let range = NSRange(value.startIndex..., in: value)
+            value = regex.stringByReplacingMatches(in: value, range: range, withTemplate: "~")
         }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "~")
+        return value
     }
 }
