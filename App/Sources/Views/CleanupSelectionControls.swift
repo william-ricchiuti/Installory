@@ -74,7 +74,10 @@ struct CleanupSelectionFooter: View {
     private var removalStrategyBinding: Binding<RemovalStrategy> {
         Binding(
             get: { coordinator.removalStrategy },
-            set: { coordinator.removalStrategy = $0 }
+            set: { newValue in
+                coordinator.removalStrategy = newValue
+                coordinator.persistSettings()
+            }
         )
     }
 
@@ -105,7 +108,9 @@ struct CleanupSelectionToggle: View {
     @ViewBuilder
     var body: some View {
         if coordinator.isCleanupMode {
-            if package.isRemovalScriptEligible(strategy: coordinator.removalStrategy) {
+            // Hidden packages never go into a script, so don't let one be ticked.
+            if package.isRemovalScriptEligible(strategy: coordinator.removalStrategy),
+               !coordinator.isHidden(package.id) {
                 Button {
                     if coordinator.selectedForCleanup.contains(package.id) {
                         coordinator.selectedForCleanup.remove(package.id)
@@ -145,7 +150,10 @@ struct CleanupSelectionToggle: View {
     }
 
     private var ineligibleDescription: String {
-        CleanupSelectionToggle.ineligibleDescription(
+        if coordinator.isHidden(package.id) {
+            return "\(package.name) is hidden. Unhide it to include it"
+        }
+        return CleanupSelectionToggle.ineligibleDescription(
             for: package,
             strategy: coordinator.removalStrategy
         )
