@@ -394,10 +394,14 @@ public struct UnreadableConfigFile: Sendable, Equatable, Hashable {
 
     public let path: URL
     public let reason: Reason
+    /// True when `path` is a link into Documents or another personal folder,
+    /// which Installory leaves alone. `path` can be a whole folder then.
+    public let leadsToPersonalFolder: Bool
 
-    public init(path: URL, reason: Reason) {
+    public init(path: URL, reason: Reason, leadsToPersonalFolder: Bool = false) {
         self.path = path.standardizedFileURL
         self.reason = reason
+        self.leadsToPersonalFolder = leadsToPersonalFolder
     }
 }
 
@@ -512,7 +516,8 @@ public struct AgentConfigAudit: Sendable, Equatable {
         unreadableFiles.filter { file in
             let name = file.path.lastPathComponent.lowercased()
             return !(name.hasSuffix(".md") || name.hasSuffix(".mdc")
-                || name == ".cursorrules" || name == ".windsurfrules")
+                || name == ".cursorrules" || name == ".windsurfrules"
+                || file.path.path.hasSuffix("/.cursor/rules"))
         }.count
     }
 

@@ -318,6 +318,12 @@ struct AgentConfigFindingRules {
             let explanation: String
             let fix: String
             switch file.reason {
+            case .unreadable where file.leadsToPersonalFolder:
+                explanation = """
+                This is a link into Documents or another personal folder. Installory leaves those folders alone, so \
+                what's behind the link wasn't checked.
+                """
+                fix = "To include it, allow the folder it's kept in, or keep it outside your personal folders."
             case .tooLarge:
                 explanation = """
                 This file is bigger than Installory reads (\(Self.megabytes(maximumBytes))), so the \(content) \
@@ -356,7 +362,7 @@ struct AgentConfigFindingRules {
                 kind: .configFileUnreadable,
                 category: .configFiles,
                 severity: .warning,
-                title: "Couldn't read \(Self.tildePath(file.path, home: homeDirectory))",
+                title: "\(file.leadsToPersonalFolder ? "Didn't check" : "Couldn't read") \(Self.tildePath(file.path, home: homeDirectory))",
                 explanation: explanation,
                 suggestedFix: fix,
                 affectedFiles: [file.path]

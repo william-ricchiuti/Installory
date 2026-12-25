@@ -16,13 +16,55 @@ struct AgentConfigFileReader {
 
     let access: any DirectoryAccessProvider
     private(set) var unreadable: [UnreadableConfigFile] = []
+    private let links: PersonalFolderLinkCheck
+    /// Personal folders the user allowed, or places inside them.
+    private let grantedPersonalFolders: [URL]
 
-    init(access: any DirectoryAccessProvider) {
+    init(access: any DirectoryAccessProvider, homeDirectory: URL, grantedURLs: [URL]) {
         self.access = access
+        let links = PersonalFolderLinkCheck(home: homeDirectory, directoryAccess: access)
+        self.links = links
+        grantedPersonalFolders = grantedURLs.filter { links.personalFolder(containing: $0) != nil }
     }
 
-    /// Reads at most `maximumBytes` from `url`, following symlinks.
+    /// The link that takes `url` into a personal folder the user didn't allow:
+    /// `url` itself, or a folder above it such as a linked `~/.claude`.
+    func linkIntoPersonalFolder(_ url: URL) -> URL? {
+        // A link above a file that isn't there, or can't be seen, may not be
+        // followed for the file itself, so its folders are checked too.
+        let folder = url.deletingLastPathComponent()
+        guard isLinkIntoPersonalFolder(url) || (!access.fileExists(at: url)
+            && (isLinkIntoPersonalFolder(folder) || isLinkIntoPersonalFolder(folder.deletingLastPathComponent())))
+        else { return nil }
+        var part = URL(fileURLWithPath: "/")
+        for component in url.standardizedFileURL.pathComponents.dropFirst() {
+            part.appendPathComponent(component)
+            if isLinkIntoPersonalFolder(part) { return part.standardizedFileURL }
+        }
+        return url.standardizedFileURL
+    }
+
+    private func isLinkIntoPersonalFolder(_ url: URL) -> Bool {
+        links.leadsIntoPersonalFolder(url)
+            && links.withoutLinksToPersonalFolders([url], granted: grantedPersonalFolders).isEmpty
+    }
+
+    /// Like `linkIntoPersonalFolder`, and notes the link as not checked. A
+    /// linked folder is noted once, not once for every file it may hold.
+    mutating func skippedLink(for url: URL) -> URL? {
+        let path = url.standardizedFileURL.pathComponents
+        if let known = unreadable.first(where: {
+            $0.leadsToPersonalFolder && path.starts(with: $0.path.pathComponents)
+        }) { return known.path }
+        guard let link = linkIntoPersonalFolder(url) else { return nil }
+        unreadable.append(UnreadableConfigFile(path: link, reason: .unreadable, leadsToPersonalFolder: true))
+        return link
+    }
+
+    /// Reads at most `maximumBytes` from `url`, following symlinks, but not
+    /// into a personal folder.
     mutating func read(_ url: URL, maximumBytes: Int) -> Outcome {
+        guard skippedLink(for: url) == nil else { return .failed(.unreadable) }
         let outcome = Self.read(url, maximumBytes: maximumBytes, access: access)
         if case .failed(let reason) = outcome {
             record(url, reason)

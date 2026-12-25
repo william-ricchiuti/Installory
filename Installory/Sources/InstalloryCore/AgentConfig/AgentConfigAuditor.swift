@@ -9,6 +9,10 @@ import Foundation
 /// runs a process, never touches the network, and never writes. Secret-looking
 /// values are masked at parse time; raw values are never stored in the result.
 /// Run it off the main thread.
+///
+/// A settings file or folder that is a link into Documents or another personal
+/// folder isn't followed, unless one of the project folders covers that place.
+/// It is listed as not read instead.
 public struct AgentConfigAuditor: Sendable {
     public struct Limits: Sendable, Equatable {
         /// Per-file read limit for ordinary JSON/TOML config files.
@@ -84,8 +88,8 @@ public struct AgentConfigAuditor: Sendable {
     }
 
     public func audit() -> AgentConfigAudit {
-        var configReader = AgentConfigFileReader(access: fileAccess)
-        var instructionReader = AgentConfigFileReader(access: fileAccess)
+        var configReader = AgentConfigFileReader(access: fileAccess, homeDirectory: homeDirectory, grantedURLs: projectRoots)
+        var instructionReader = AgentConfigFileReader(access: fileAccess, homeDirectory: homeDirectory, grantedURLs: projectRoots)
 
         // Codex config.toml feeds both MCP servers and permissions; read it once.
         let codexURL = homeDirectory.appendingPathComponent(".codex/config.toml")
@@ -115,7 +119,7 @@ public struct AgentConfigAuditor: Sendable {
 
         let rules = AgentConfigFindingRules(
             homeDirectory: homeDirectory,
-            binarySearchDirectories: explicitBinaryDirectories ?? defaultBinaryDirectories(),
+            binarySearchDirectories: explicitBinaryDirectories ?? defaultBinaryDirectories(reader: configReader),
             access: fileAccess,
             hasVersionManager: explicitBinaryDirectories == nil && hasVersionManager()
         )
@@ -186,9 +190,10 @@ public struct AgentConfigAuditor: Sendable {
             .contains { fileAccess.fileExists(at: homeDirectory.appendingPathComponent($0)) }
     }
 
-    private func defaultBinaryDirectories() -> [URL] {
+    private func defaultBinaryDirectories(reader: AgentConfigFileReader) -> [URL] {
         var directories = Self.defaultBinaryDirectories(homeDirectory: homeDirectory)
         let nvmVersions = homeDirectory.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+        guard reader.linkIntoPersonalFolder(nvmVersions) == nil else { return directories }
         let versions = fileAccess.directoryContentsOrEmpty(at: nvmVersions)
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
             .prefix(limits.maximumNodeVersions)
