@@ -10,8 +10,8 @@ struct HomeFolderNameTests {
     @Test("the account name goes whatever follows it", arguments: [
         ("in /Users/tester.", "in ~."), ("“/Users/tester”", "“~”"), ("Bash(ls /Users/tester*)", "Bash(ls ~*)"),
         ("</Users/tester>", "<~>"), ("HOME=/Users/tester&x", "HOME=~&x"), ("/users/tester/x", "~/x"),
-        ("projects/-Users-tester-code", "projects/~-code"), ("file:///Users/tester/x", "file://~/x"),
-        ("/Volumes/B/Users/tester/x", "/Volumes/B/Users/tester/x"), ("/Users/tester2/x", "/Users/tester2/x"),
+        ("projects/-Users-tester-code", "projects/-Users-you-code"), ("file:///Users/tester/x", "file://~/x"),
+        ("/Volumes/B/Users/tester/x", "/Volumes/B/Users/you/x"), ("/Users/tester2/x", "/Users/tester2/x"),
         ("Read(//Users/tester/code/**)", "Read(~/code/**)"), ("/Users/tester.old/x", "/Users/tester.old/x"),
     ])
     func promptText(input: String, expected: String) { #expect(prompt.redact(text: input) == expected) }
