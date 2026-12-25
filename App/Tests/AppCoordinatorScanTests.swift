@@ -435,6 +435,59 @@ struct AppCoordinatorScanTests {
 
     // MARK: Cleanup selection
 
+    @Test("Review and free up clears the search and drops rows that stop being safe")
+    func preselectionFollowsTheLatestScan() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try Database(directory: directory)
+        let library = package("tinylib", sizeBytes: 9_000)
+        let tool = package("tinytool", sizeBytes: 8_000)
+        try PackageDAO(database: database).replaceAll(with: [library, tool])
+        let dependent = package("bigapp", sizeBytes: nil, dependencies: ["tinylib"])
+        let coordinator = AppCoordinator(
+            dataDirectoryOverride: directory,
+            scannersOverride: { _ in [FakeScanner { [library, tool, dependent] }] }
+        )
+        await coordinator.hydratePersistedState()
+        coordinator.searchQuery = "something else"
+
+        coordinator.reviewAndFreeUpSpace()
+
+        #expect(coordinator.searchQuery.isEmpty)
+        #expect(coordinator.isCleanupMode)
+        #expect(coordinator.selectedForCleanup == [library.id, tool.id])
+        let visible = Set(coordinator.filteredPackageSource.map(\.id))
+        #expect(coordinator.selectedForCleanup.isSubset(of: visible))
+
+        await coordinator.scan()
+
+        #expect(coordinator.selectedForCleanup == [tool.id])
+        #expect(coordinator.cleanupSelectionNotice?.contains("tinylib") == true)
+    }
+
+    @Test("A row the user ticked again stays ticked after a scan")
+    func userChoiceSurvivesAScan() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try Database(directory: directory)
+        let library = package("tinylib", sizeBytes: 9_000)
+        try PackageDAO(database: database).replaceAll(with: [library])
+        let dependent = package("bigapp", sizeBytes: nil, dependencies: ["tinylib"])
+        let coordinator = AppCoordinator(
+            dataDirectoryOverride: directory,
+            scannersOverride: { _ in [FakeScanner { [library, dependent] }] }
+        )
+        await coordinator.hydratePersistedState()
+        coordinator.reviewAndFreeUpSpace()
+        coordinator.selectedForCleanup.remove(library.id)
+        coordinator.selectedForCleanup.insert(library.id)
+
+        await coordinator.scan()
+
+        #expect(coordinator.selectedForCleanup == [library.id])
+        #expect(coordinator.cleanupSelectionNotice == nil)
+    }
+
     @Test("Hiding a package unticks it, and a search still finds it")
     func hiddenPackagesCanBeFoundAgain() async throws {
         let directory = try temporaryDirectory()

@@ -177,8 +177,24 @@ final class AppCoordinator {
 
     // MARK: - Cleanup state
 
-    var selectedForCleanup: Set<String> = []
-    var isCleanupMode: Bool = false
+    var selectedForCleanup: Set<String> = [] {
+        didSet {
+            // Unticking a row makes it the user's own choice if it is ticked again.
+            if !preselectedAsSafe.isSubset(of: selectedForCleanup) {
+                preselectedAsSafe.formIntersection(selectedForCleanup)
+            }
+        }
+    }
+    var isCleanupMode: Bool = false {
+        didSet {
+            if !isCleanupMode { cleanupSelectionNotice = nil }
+        }
+    }
+    /// Rows Installory ticked itself because they were safe to remove. They are
+    /// unticked again when a later scan finds that something needs them.
+    @ObservationIgnored private var preselectedAsSafe: Set<String> = []
+    /// Says which of those rows were unticked, for the cleanup footer.
+    private(set) var cleanupSelectionNotice: String?
     var cleanupResult: CleanupResult? = nil
 
     // MARK: - Onboarding
@@ -786,6 +802,35 @@ final class AppCoordinator {
         }
     }
 
+    /// Opens All Packages with the suggested packages ticked for cleanup. Clears
+    /// the search first, so every ticked row is in the list the user sees.
+    func reviewAndFreeUpSpace() {
+        let ids = Set(freeUpSpaceBundle.candidates.map(\.package.id))
+        searchQuery = ""
+        sidebarSelection = .all
+        selectedForCleanup = ids
+        preselectedAsSafe = ids
+        cleanupSelectionNotice = nil
+        isCleanupMode = true
+    }
+
+    /// Unticks rows that Installory ticked as safe and that no longer are.
+    private func dropPreselectionsThatAreNoLongerSafe() {
+        guard !preselectedAsSafe.isEmpty else { return }
+        let verdicts = removalSafetyByPackageID
+        let dropped = preselectedAsSafe.filter { id in
+            guard let verdict = verdicts[id] else { return true }
+            return verdict.safety != .safe
+        }
+        guard !dropped.isEmpty else { return }
+        let names = dropped.compactMap { package(id: $0)?.name }.sorted()
+        selectedForCleanup.subtract(dropped)
+        guard !names.isEmpty else { return }
+        cleanupSelectionNotice = names.count == 1
+            ? "The latest scan found that \(names[0]) may still be needed, so it was unticked."
+            : "The latest scan found that \(names.joined(separator: ", ")) may still be needed, so they were unticked."
+    }
+
     /// Test instrumentation for generation reuse and invalidation. The cache is
     /// observation-ignored, so reading these counters never drives UI updates.
     var inventoryDerivedComputationCounts: InventoryDerivedComputationCounts {
@@ -796,6 +841,7 @@ final class AppCoordinator {
     /// after inventory replacement, then ensures the detail package belongs to
     /// the currently visible sidebar section.
     func reconcileInventorySelections() {
+        dropPreselectionsThatAreNoLongerSafe()
         reconcileCleanupSelectionForCurrentSidebar()
         selectedPackage = selectedPackage.flatMap { package(id: $0.id) }
         reconcileSelectedPackageForCurrentSidebar()
