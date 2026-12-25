@@ -336,7 +336,7 @@ public struct AgentPromptBuilder: Sendable, Equatable {
 
     static func safetyLabel(_ safety: RemovalSafety) -> String {
         switch safety {
-        case .safe: "looks safe to remove"
+        case .safe: "probably fine to remove"
         case .caution: "remove with care"
         case .leaveAlone: "leave alone"
         }

@@ -138,7 +138,7 @@ struct GuidanceCheckupTests {
         let week = row(.aiTools, CheckupInput(packageCount: 5, aiInstalledThisWeekCount: 2))
         #expect(week.status == .unknown)
         #expect(week.headline == "2 tools added by AI this week")
-        #expect(week.actionTitle == "See this week's installs")
+        #expect(week.actionTitle == "See AI installs")
     }
 
     @Test("AI tools: high or medium findings need attention")
@@ -160,7 +160,7 @@ struct GuidanceCheckupTests {
         let week = row(.aiTools, CheckupInput(packageCount: 5, aiInstalledThisWeekCount: 4, agentFindings: .init(low: 2)))
         #expect(week.status == .good)
         #expect(week.headline == "4 tools added by AI this week")
-        #expect(week.actionTitle == "See this week's installs")
+        #expect(week.actionTitle == "See AI installs")
 
         let notes = row(.aiTools, CheckupInput(packageCount: 5, agentFindings: .init(low: 1)))
         #expect(notes.status == .good)
@@ -215,7 +215,7 @@ struct GuidanceCheckupTests {
 
         let unmeasured = row(.space, CheckupInput(packageCount: 10, reclaimableBytes: 0, safeToRemoveCount: 3))
         #expect(unmeasured.status == .unknown)
-        #expect(unmeasured.headline == "3 tools safe to remove")
+        #expect(unmeasured.headline == "3 tools probably fine to remove")
         #expect(unmeasured.detail.contains("haven't been measured"))
     }
 
@@ -237,7 +237,7 @@ struct GuidanceCheckupTests {
 
         let unmeasured = row(.space, CheckupInput(packageCount: 40, safeToRemoveCount: 0, totalSafeToRemoveCount: 12))
         #expect(unmeasured.status == .unknown)
-        #expect(unmeasured.headline == "12 tools safe to remove")
+        #expect(unmeasured.headline == "12 tools probably fine to remove")
     }
 
     @Test("Space: small reclaimable is good, large needs attention; sizes use ByteCountFormatter")

@@ -64,7 +64,7 @@ public enum CheckupAction: String, Sendable, Equatable, Hashable, CaseIterable {
         case .scan: "Scan now"
         case .reviewDuplicates: "Review duplicates"
         case .seePossiblyUnused: "See possibly unused"
-        case .seeThisWeeksInstalls: "See this week's installs"
+        case .seeThisWeeksInstalls: "See AI installs"
         case .reviewAITools: "Review AI tools"
         case .seeAINotes: "See notes"
         case .reviewKeys: "Review keys"
@@ -187,7 +187,7 @@ public enum Checkup {
                 status: .unknown,
                 headline: "No tools found yet",
                 detail: homeMissing
-                    ? "Grant access to your home folder in Settings so Installory can see the tools you've installed."
+                    ? "Grant access to your home folder so Installory can see the tools you've installed."
                     : "Run a scan to see the developer tools installed on this Mac.",
                 action: homeMissing ? .grantHomeAccess : .scan
             )
@@ -218,7 +218,7 @@ public enum Checkup {
                 area: .installedTools,
                 status: .unknown,
                 headline: headline,
-                detail: "Not fully checked: tools in your home folder aren't counted until you grant access in Settings.",
+                detail: "Not fully checked: tools in your home folder aren't counted until you grant access.",
                 action: .grantHomeAccess
             )
         }
@@ -263,7 +263,7 @@ public enum Checkup {
                     area: .aiTools,
                     status: .unknown,
                     headline: "Not checked yet",
-                    detail: "Grant access to your home folder in Settings so Installory can check your AI agent setup and MCP servers.",
+                    detail: "Grant access to your home folder so Installory can check your AI agent setup and MCP servers.",
                     action: .grantHomeAccess
                 )
             }
@@ -307,7 +307,7 @@ public enum Checkup {
                 area: .aiTools,
                 status: .unknown,
                 headline: "Not fully checked",
-                detail: "Grant access to your home folder in Settings so Installory can check all of your AI agent settings.",
+                detail: "Grant access to your home folder so Installory can check all of your AI agent settings.",
                 action: .grantHomeAccess
             )
         }
@@ -327,7 +327,7 @@ public enum Checkup {
                 area: .aiTools,
                 status: .good,
                 headline: "\(count(aiWeek, "tool")) added by AI this week",
-                detail: "Your AI agent setup looks healthy; glance at this week's installs to make sure you meant to add them.",
+                detail: "Your AI agent setup looks healthy; glance at what they installed this week to make sure you meant to add them.",
                 action: .seeThisWeeksInstalls
             )
         }
@@ -348,7 +348,7 @@ public enum Checkup {
             let detail: String
             let action: CheckupAction
             if input.coverageGaps.contains(.homeFolderNotGranted) {
-                detail = "Grant access to your home folder in Settings so Installory can look for API keys saved in plain text."
+                detail = "Grant access to your home folder so Installory can look for API keys saved in plain text."
                 action = .grantHomeAccess
             } else {
                 // Not blocked, just not run yet: the check runs with a scan.
@@ -378,7 +378,7 @@ public enum Checkup {
                 area: .secrets,
                 status: .unknown,
                 headline: "Not fully checked",
-                detail: "Grant access to your home folder in Settings so Installory can look for API keys saved in plain text.",
+                detail: "Grant access to your home folder so Installory can look for API keys saved in plain text.",
                 action: .grantHomeAccess
             )
         }
@@ -433,7 +433,7 @@ public enum Checkup {
                 area: .space,
                 status: .good,
                 headline: "Nothing to free up",
-                detail: "None of your tools are both unused by others and safe to remove right now.",
+                detail: "None of your tools are both unused by others and probably fine to remove right now.",
                 action: nil
             )
         }
@@ -442,7 +442,7 @@ public enum Checkup {
             return CheckupRow(
                 area: .space,
                 status: .unknown,
-                headline: "\(count(total, "tool")) safe to remove",
+                headline: "\(count(total, "tool")) probably fine to remove",
                 detail: "Their sizes haven't been measured, so Installory can't say how much space you'd get back.",
                 action: .reviewSpace
             )

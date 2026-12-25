@@ -146,7 +146,7 @@ struct GuidanceAgentPromptTests {
         let prompt = builder().cleanupPrompt(for: packages.reversed(), verdicts: verdicts, maxListed: 5)
         #expect(prompt.title == "Ask about cleaning up 20 packages")
         #expect(prompt.body.contains("clean up 20 packages"))
-        #expect(prompt.body.contains("- tool01 (Homebrew 1.0.0) — looks safe to remove"))
+        #expect(prompt.body.contains("- tool01 (Homebrew 1.0.0) — probably fine to remove"))
         #expect(prompt.body.contains("- tool05"))
         #expect(!prompt.body.contains("- tool06"))
         #expect(prompt.body.contains("…and 15 more"))
