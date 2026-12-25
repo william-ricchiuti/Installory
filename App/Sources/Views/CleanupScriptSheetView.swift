@@ -55,11 +55,11 @@ struct CleanupScriptSheetView: View {
     private var restoreExplanation: String {
         switch manualRestoreCount {
         case 0:
-            return "This script reinstalls the packages the cleanup script removes. Some may come back in a newer version."
+            return "This script puts back what the cleanup script removes. Some packages may come back in a newer version."
         case 1:
-            return "This script reinstalls what it can. 1 item can\u{2019}t be reinstalled this way and is only a note in the script. Anything the cleanup moved to the Trash can be put back from there."
+            return "This script puts back what it can. 1 item can\u{2019}t be put back this way and is only a note in the script. Look in the Trash for anything the cleanup moved there."
         default:
-            return "This script reinstalls what it can. \(manualRestoreCount) items can\u{2019}t be reinstalled this way and are only notes in the script. Anything the cleanup moved to the Trash can be put back from there."
+            return "This script puts back what it can. \(manualRestoreCount) items can\u{2019}t be put back this way and are only notes in the script. Look in the Trash for anything the cleanup moved there."
         }
     }
 

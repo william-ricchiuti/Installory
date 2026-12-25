@@ -349,7 +349,11 @@ final class AppCoordinator {
     /// permissions). In-memory only; recomputed on each scan when the home
     /// folder is granted. Values in it were masked at parse time.
     private(set) var agentConfigAudit: AgentConfigAudit? {
-        didSet { auditedProgramsInUse = ProgramsInUse(audit: agentConfigAudit) }
+        didSet {
+            let programs = ProgramsInUse(audit: agentConfigAudit)
+            // Keeping an equal value keeps comparing it with the cached one cheap.
+            if programs != auditedProgramsInUse { auditedProgramsInUse = programs }
+        }
     }
     /// Built once per audit, not once per package. Read through `programsInUse`.
     @ObservationIgnored private var auditedProgramsInUse = ProgramsInUse.none
@@ -2468,9 +2472,9 @@ final class AppCoordinator {
 
         // Persist evidence and refresh the in-memory cache. packageDAO.replaceAll
         // already ran in scan(), so FK constraints are satisfied.
-        // A budget-stopped run leaves older logs unread; keep earlier
-        // attribution for packages it found nothing for. Evidence for packages
-        // no longer installed is dropped either way.
+        // Finding nothing doesn't erase an earlier answer: old logs get deleted
+        // and a run can stop early. Only better evidence, a reinstall or the
+        // same log read in full replaces it. Packages that are gone are dropped.
         let evidenceList = outcome.merged(with: provenanceByPackageId)
         let byId = Dictionary(
             evidenceList.map { ($0.packageId, $0) },
