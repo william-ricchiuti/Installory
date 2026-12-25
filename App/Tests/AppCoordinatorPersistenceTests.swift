@@ -580,7 +580,7 @@ struct AppCoordinatorPersistenceTests {
         // cache-write gate synchronously before anything else.
         #expect(coordinator.contains("if !provenanceCollection { stopInstallHistoryCollection() }"))
         #expect(coordinator.components(separatedBy: "stopInstallHistoryCollection()").count >= 5)
-        #expect(coordinator.contains("ProvenanceCollectionOutcome.merged("))
+        #expect(coordinator.contains("outcome.merged(with: provenanceByPackageId)"))
     }
 
     @Test("APP25-007: failed automatic first snapshot remains retryable")
@@ -917,7 +917,7 @@ struct AppCoordinatorPersistenceTests {
     @Test("VoiceOver reads a human removal-safety label")
     func removalSafetyLabels() {
         #expect(RemovalSafetyBadge.label(for: .leaveAlone) == "Leave alone")
-        #expect(RemovalSafetyBadge.label(for: .safe) == "Safe to remove")
+        #expect(RemovalSafetyBadge.label(for: .safe) == "Probably fine to remove")
     }
 
     @Test("APP-F2: sidebar reconciliation removes cleanup selections outside the new scope")

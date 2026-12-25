@@ -12,6 +12,15 @@ struct CleanupSelectionFooter: View {
             VStack(spacing: 0) {
                 Divider()
                 if coordinator.isCleanupMode {
+                    if let notice = coordinator.cleanupSelectionNotice {
+                        Label(notice, systemImage: "info.circle")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                            .background(.bar)
+                    }
                     cleanupModeBar
                 } else {
                     selectForCleanupBar

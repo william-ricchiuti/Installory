@@ -221,8 +221,16 @@ struct RootView: View {
                     .disabled(coordinator.packages.isEmpty || coordinator.isScanning)
 
                     Menu {
+                        Button("Save This Setup\u{2026}", systemImage: "square.and.arrow.down") {
+                            Task { await coordinator.saveSetup() }
+                        }
+                        .disabled(coordinator.packages.isEmpty || coordinator.isScanning)
                         Button("Import Saved Setup\u{2026}", systemImage: "arrow.down.doc") {
-                            Task { await coordinator.pickBaselineFile() }
+                            Task {
+                                if await coordinator.pickBaselineFile() {
+                                    showingBaselineCompare = true
+                                }
+                            }
                         }
                         .disabled(coordinator.packages.isEmpty)
                         if coordinator.baselinePayload != nil {

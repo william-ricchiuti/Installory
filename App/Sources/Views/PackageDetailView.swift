@@ -12,7 +12,7 @@ struct PackageDetailView: View {
     @State private var noteLoaded = false
     /// Checked in a task, not in `body`: it resolves a folder grant and touches
     /// the disk, and `body` runs on every keystroke in the note field.
-    @State private var installPathExists = false
+    @State private var installPathStatus: InstallPathStatus?
 
     var body: some View {
         ScrollView {
@@ -43,9 +43,9 @@ struct PackageDetailView: View {
         // Checked again when a folder is allowed or removed, or a scan ends.
         .task(id: installPathCheckKey) {
             if let installPath = package.installPath {
-                installPathExists = coordinator.packageInstallPathExists(at: installPath)
+                installPathStatus = coordinator.packageInstallPathStatus(at: installPath)
             } else {
-                installPathExists = false
+                installPathStatus = nil
             }
         }
         .onDisappear {
@@ -53,6 +53,15 @@ struct PackageDetailView: View {
             // which would drop an unsaved draft. Save it like Save Note does.
             guard noteLoaded else { return }
             coordinator.saveNoteDraftIfChanged(noteDraft, for: package.id)
+        }
+    }
+
+    private var installPathHelp: String {
+        switch installPathStatus {
+        case .found: "Open the install path in Finder"
+        case .missing: "Nothing is at this path any more"
+        case .notAllowed: "Installory can\u{2019}t open this location because its folder isn\u{2019}t allowed"
+        case nil: "Checking this location"
         }
     }
 
@@ -113,7 +122,7 @@ struct PackageDetailView: View {
                     }
                     .help(coordinator.isHidden(package.id)
                         ? "Unhide this package"
-                        : "Hide this package from the inventory list")
+                        : "Hide from the list. Search for it to find it again")
                     .accessibilityLabel(coordinator.isHidden(package.id) ? "Show in list" : "Hide from list")
                 }
                 .buttonStyle(.borderless)
@@ -142,10 +151,8 @@ struct PackageDetailView: View {
                         }
                         .buttonStyle(.borderless)
                         .font(.callout)
-                        .disabled(!installPathExists)
-                        .help(installPathExists
-                            ? "Open the install path in Finder"
-                            : "Installory can\u{2019}t open this location. It may have moved, or its folder isn\u{2019}t allowed.")
+                        .disabled(installPathStatus != .found)
+                        .help(installPathHelp)
                     }
                 }
             }
@@ -298,6 +305,10 @@ struct PackageDetailView: View {
                 }
             } else if coordinator.isScanning || coordinator.isCollectingInstallHistory {
                 Text("Installory is still reading your install history.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if coordinator.installHistoryNotReadYet {
+                Text("Installory hasn\u{2019}t read your install history yet. Refresh to read it.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {

@@ -99,7 +99,7 @@ struct DiskUsageView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button {
-                    enterCleanupForFreeUpSpace(bundle)
+                    coordinator.reviewAndFreeUpSpace()
                 } label: {
                     Label("Review and free up", systemImage: "checklist")
                 }
@@ -128,17 +128,6 @@ struct DiskUsageView: View {
         let count = bundle.candidates.count
         let them = count == 1 ? "it" : "them"
         return "\(count) \(packageWord(count)) to look at first. No other package Installory found depends on \(them). It can\u{2019}t tell whether you use \(them), so review before removing. There may be more in Possibly Unused."
-    }
-
-    private func enterCleanupForFreeUpSpace(_ bundle: FreeUpSpaceBundle) {
-        // Search is shared by every list; an old one would hide the selection.
-        coordinator.searchQuery = ""
-        coordinator.sidebarSelection = .all
-        let eligibleIDs = bundle.candidates
-            .map(\.package.id)
-            .filter { !coordinator.isHidden($0) }
-        coordinator.selectedForCleanup = Set(eligibleIDs)
-        coordinator.isCleanupMode = true
     }
 
     private func freeUpSpaceRow(_ scored: CleanupScore) -> some View {

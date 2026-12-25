@@ -20,6 +20,8 @@ struct ScriptSheetView<Warning: View>: View {
     let title: String
     let filename: String
     let scriptText: String
+    /// The script wrapped so that pasting it into Terminal works.
+    let pasteableText: String
     @ViewBuilder let warningContent: () -> Warning
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
@@ -66,8 +68,8 @@ struct ScriptSheetView<Warning: View>: View {
         .frame(minHeight: 200)
     }
 
-    /// Short, beginner-friendly steps. Pasting doesn't work in a stock zsh: it
-    /// expands `!` and, when interactive, doesn't treat `#` as a comment.
+    /// Short, beginner-friendly steps. The raw script can't be pasted into a
+    /// stock zsh, so the copy button copies `pasteableText`.
     private var howToRunDisclosure: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 6) {
@@ -79,7 +81,7 @@ struct ScriptSheetView<Warning: View>: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-                Text("Don\u{2019}t paste the script straight into Terminal. The Mac\u{2019}s usual shell reads it differently and stops with errors such as \u{201C}event not found\u{201D}. Save it and run it with bash instead.")
+                Text("Or click **Copy to Clipboard**, paste into Terminal and press Return. Use the button: text you select and copy above won\u{2019}t run when pasted.")
                     .foregroundStyle(.secondary)
             }
             .font(.callout)
@@ -95,7 +97,7 @@ struct ScriptSheetView<Warning: View>: View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle")
                 .foregroundStyle(.secondary)
-            Text("Review this script here first. When you are ready, save it and run it yourself in Terminal. **Installory never runs commands for you.**")
+            Text("Review this script here first. When you are ready, save it or copy it, and run it yourself in Terminal. **Installory never runs commands for you.**")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -105,7 +107,7 @@ struct ScriptSheetView<Warning: View>: View {
         HStack {
             Button {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(scriptText, forType: .string)
+                NSPasteboard.general.setString(pasteableText, forType: .string)
                 copied = true
                 AccessibilityNotification.Announcement("Script copied").post()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -120,7 +122,7 @@ struct ScriptSheetView<Warning: View>: View {
             // Not plain ⌘C: the script text is selectable, and binding ⌘C here would
             // silently copy the whole script when the user meant to copy their selection.
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .help("Copy the whole script, for example to read it in a text editor (\u{21E7}\u{2318}C)")
+            .help("Copy the whole script, ready to paste into Terminal (\u{21E7}\u{2318}C)")
 
             Button {
                 Task { await saveScript() }
@@ -159,11 +161,12 @@ struct ScriptSheetView<Warning: View>: View {
 }
 
 extension ScriptSheetView where Warning == EmptyView {
-    init(title: String, filename: String, scriptText: String) {
+    init(title: String, filename: String, scriptText: String, pasteableText: String) {
         self.init(
             title: title,
             filename: filename,
             scriptText: scriptText,
+            pasteableText: pasteableText,
             warningContent: { EmptyView() }
         )
     }

@@ -118,7 +118,7 @@ struct BaselineCompareView: View {
             systemImage: "arrow.triangle.2.circlepath",
             description: Text(
                 coordinator.baselinePayload == nil
-                    ? "Import a file saved with Export Inventory as JSON on another Mac to see what's different here."
+                    ? "On the other Mac, choose Save This Setup. Then import that file here to see what's different."
                     : "This Mac matches the saved setup — no differences found."
             )
         )
@@ -180,7 +180,8 @@ struct BaselineCompareView: View {
         return ScriptSheetView(
             title: "Reinstall Script Ready",
             filename: "installory-reinstall.sh",
-            scriptText: script.scriptText
+            scriptText: script.scriptText,
+            pasteableText: script.pasteableText
         )
     }
 }

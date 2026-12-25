@@ -29,6 +29,8 @@ typealias ScannerFactory = @MainActor (_ grantedURLs: [URL]) -> [any PackageScan
 
 private struct PersistenceResources: Sendable {
     let database: Database
+    /// Where the previous cache file went when it was too damaged to open.
+    let damagedCopyName: String?
     let packageDAO: PackageDAO
     let scanRunDAO: ScanRunDAO
     let snapshotManager: SnapshotManager
@@ -1137,9 +1139,10 @@ final class AppCoordinator {
                         at: directory,
                         withIntermediateDirectories: true
                     )
-                    let database = try Database(directory: directory)
+                    let (database, damagedCopy) = try Database.openReplacingDamaged(directory: directory)
                     return .ready(PersistenceResources(
                         database: database,
+                        damagedCopyName: damagedCopy?.lastPathComponent,
                         packageDAO: PackageDAO(database: database),
                         scanRunDAO: ScanRunDAO(database: database),
                         snapshotManager: SnapshotManager(database: database),
@@ -1188,6 +1191,10 @@ final class AppCoordinator {
                 )
             }
             storageWarning = nil
+            if let name = resources.damagedCopyName {
+                // An alert, because the next scan clears `storageWarning`.
+                actionError = "Installory\u{2019}s saved data was damaged, so it started a new file. Snapshots, notes and install history from before are not shown. The old file is kept as \(name)."
+            }
             return true
         case .failed(let reason):
             storageWarning = "Couldn't open the local cache, so scan results won't be saved between launches. \(reason)"
@@ -1307,11 +1314,12 @@ final class AppCoordinator {
         await refreshSnapshots()
     }
 
-    /// Loads a baseline payload from a user-selected JSON file (sandbox read
-    /// access is granted by the open panel).
+    /// Loads a setup file or a JSON inventory that Installory saved on another
+    /// Mac (sandbox read access is granted by the open panel).
     func importBaseline(from url: URL) async throws {
-        let data = try Data(contentsOf: url)
-        let payload = try JSONDecoder().decode(SnapshotPayload.self, from: data)
+        let payload = try await Task.detached(priority: .userInitiated) {
+            try Baseline.load(contentsOf: url)
+        }.value
         baselinePayload = payload
         actionError = nil
     }
@@ -1322,24 +1330,52 @@ final class AppCoordinator {
     }
 
     /// Presents an open panel (granting sandbox read access) and imports the
-    /// chosen snapshot JSON as the comparison baseline.
-    func pickBaselineFile() async {
+    /// chosen file as the comparison baseline. True when one was imported.
+    @discardableResult
+    func pickBaselineFile() async -> Bool {
         let panel = NSOpenPanel()
         panel.title = "Import Saved Setup"
-        panel.message = "Choose a snapshot JSON saved on another Mac to compare against this inventory."
+        panel.message = "Choose a setup file or a JSON inventory saved by Installory on another Mac."
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
         // The open panel grants the sandbox read access for the selected file.
         defer { url.stopAccessingSecurityScopedResource() }
         do {
             try await importBaseline(from: url)
+            return true
         } catch {
             actionError = "Couldn\u{2019}t import the saved setup. \(error.localizedDescription)"
+            return false
         }
     }
 
+    /// Saves this Mac's packages to a file another Mac can compare against.
+    @discardableResult
+    func saveSetup() async -> URL? {
+        let panel = NSSavePanel()
+        panel.title = "Save This Setup"
+        panel.nameFieldStringValue = isDemoMode
+            ? "installory-sample-setup.json"
+            : Baseline.suggestedFileName
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        // NSSavePanel implicitly starts security-scoped access for its URL.
+        defer { url.stopAccessingSecurityScopedResource() }
+        let setupPackages = packages
+        do {
+            try await Task.detached(priority: .utility) {
+                try Baseline.fileContents(for: setupPackages).write(to: url, options: .atomic)
+            }.value
+            actionError = nil
+            return url
+        } catch {
+            actionError = "Couldn\u{2019}t save the setup to \(url.lastPathComponent). \(error.localizedDescription)"
+            return nil
+        }
+    }
 
     func refresh() async {
         // There is nothing on disk to read for sample data. Only the "last
@@ -1387,7 +1423,7 @@ final class AppCoordinator {
         defer { for url in accessedURLs { folderAccess.stopAccessing(url) } }
 
         guard let scanner = scanner(for: manager, grantedURLs: accessedURLs) else { return }
-        let coordinator = ScanCoordinator(scanners: [scanner])
+        let coordinator = ScanCoordinator(scanners: [scanner], lastKnown: packages)
         let managedManagers = scanner.managedPackageManagers
 
         // Build into a local array so `packages` changes exactly once, as `scan()`
@@ -1873,7 +1909,7 @@ final class AppCoordinator {
 
         let generator = ScriptGenerator()
         let script = generator.generate(packages: packagesToRemove, snapshot: snapshotCtx, strategy: strategy)
-        let restoreScript = ReinstallScriptGenerator().generate(removing: packagesToRemove)
+        let restoreScript = ReinstallScriptGenerator().generate(removing: packagesToRemove, cleanup: script)
         cleanupResult = CleanupResult(
             script: script,
             restoreScript: restoreScript,
@@ -2134,7 +2170,7 @@ final class AppCoordinator {
         }
 
         let scanners = makeScanners(grantedURLs: accessedURLs)
-        let scanCoordinator = ScanCoordinator(scanners: scanners)
+        let scanCoordinator = ScanCoordinator(scanners: scanners, lastKnown: packages)
         let managedManagersByScanner = Dictionary(
             uniqueKeysWithValues: scanners.map { ($0.manager, $0.managedPackageManagers) }
         )
@@ -2369,11 +2405,7 @@ final class AppCoordinator {
         // A budget-stopped run leaves older logs unread; keep earlier
         // attribution for packages it found nothing for. Evidence for packages
         // no longer installed is dropped either way.
-        let evidenceList = ProvenanceCollectionOutcome.merged(
-            previous: provenanceByPackageId,
-            fresh: outcome.evidence,
-            isComplete: outcome.isComplete
-        )
+        let evidenceList = outcome.merged(with: provenanceByPackageId)
         let byId = Dictionary(
             evidenceList.map { ($0.packageId, $0) },
             uniquingKeysWith: { _, newest in newest }

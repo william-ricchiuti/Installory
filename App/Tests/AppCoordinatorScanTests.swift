@@ -536,6 +536,35 @@ struct AppCoordinatorScanTests {
         #expect(!coordinator.isPreparingRemovalScript)
     }
 
+    // MARK: Saved setup
+
+    @Test("An inventory exported as JSON can be imported as a saved setup; other JSON is refused")
+    func savedSetupImport() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let wget = package("wget")
+        let coordinator = AppCoordinator(
+            dataDirectoryOverride: directory.appendingPathComponent("data", isDirectory: true),
+            scannersOverride: { _ in [FakeScanner { [wget] }] }
+        )
+        await coordinator.hydratePersistedState()
+        await coordinator.scan()
+
+        let export = directory.appendingPathComponent("inventory.json")
+        try InventoryExporter().export([wget], format: .json)
+            .write(to: export, atomically: true, encoding: .utf8)
+        try await coordinator.importBaseline(from: export)
+        #expect(coordinator.baselineChangeSet?.added.isEmpty == true)
+        #expect(coordinator.baselineChangeSet?.removed.isEmpty == true)
+
+        let other = directory.appendingPathComponent("package.json")
+        try #"{"name": "something", "version": "1.0.0"}"#
+            .write(to: other, atomically: true, encoding: .utf8)
+        await #expect(throws: SetupFileError.self) {
+            try await coordinator.importBaseline(from: other)
+        }
+    }
+
     // MARK: Folder paths
 
     @Test("A path no allowed folder covers isn't reported as gone")

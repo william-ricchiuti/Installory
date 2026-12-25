@@ -299,7 +299,7 @@ private struct PackageRowView: View {
                         Image(systemName: "eye.slash")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .help("Hidden from the inventory list")
+                            .help("Hidden: only shown because you searched for it")
                             .accessibilityLabel("Hidden")
                     }
                 }

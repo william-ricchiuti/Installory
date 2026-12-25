@@ -16,7 +16,8 @@ struct CleanupScriptSheetView: View {
         ScriptSheetView(
             title: "Cleanup Script Ready",
             filename: "installory-cleanup.sh",
-            scriptText: result.script.scriptText
+            scriptText: result.script.scriptText,
+            pasteableText: result.script.pasteableText
         ) {
             snapshotStatusLine
             if !result.script.warnedDenylisted.isEmpty {
@@ -86,7 +87,7 @@ struct CleanupScriptSheetView: View {
                 HStack {
                     Button(copiedRestoreScript ? "Copied" : "Copy Restore Script") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(result.restoreScript.scriptText, forType: .string)
+                        NSPasteboard.general.setString(result.restoreScript.pasteableText, forType: .string)
                         copiedRestoreScript = true
                         AccessibilityNotification.Announcement("Restore script copied").post()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {

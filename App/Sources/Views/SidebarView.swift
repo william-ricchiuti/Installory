@@ -197,14 +197,7 @@ struct SidebarView: View {
 
     private func removeAccessButton(path: String) -> some View {
         Button("Remove Access", systemImage: "minus.circle", role: .destructive) {
-            // The grant that covers the home folder also feeds install history,
-            // so take the route that stops a running history read first.
-            let homeGrant = coordinator.folderAccess.grantedPath(covering: UserHome.directory.path)
-            if path == homeGrant {
-                coordinator.revokeProvenanceAccess()
-            } else {
-                coordinator.folderAccess.remove(path: path)
-            }
+            coordinator.removeFolderAccess(path: path)
         }
         .disabled(coordinator.isScanning)
     }

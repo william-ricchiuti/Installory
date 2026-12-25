@@ -136,6 +136,12 @@ struct AIInstalledView: View {
             } description: {
                 Text("Installory is still reading your install history. This list updates when it finishes.")
             }
+        } else if analysisEmptyState == .noResults, coordinator.installHistoryNotReadYet {
+            ContentUnavailableView {
+                Label("Install History Not Read Yet", systemImage: "clock.arrow.circlepath")
+            } description: {
+                Text("Refresh to read your install history and find packages your AI agents installed.")
+            }
         } else {
             AnalysisEmptyStateView(
                 state: analysisEmptyState,

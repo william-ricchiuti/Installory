@@ -130,7 +130,7 @@ struct SnapshotContentView: View {
 
     @ViewBuilder
     private func changesSections(_ snapshot: Snapshot) -> some View {
-        let allChanges = reportedChanges(since: snapshot)
+        let allChanges = snapshotChanges(from: snapshot, to: coordinator.packages)
         let changes = filteredChanges(allChanges)
 
         if allChanges.isEmpty {
@@ -177,22 +177,6 @@ struct SnapshotContentView: View {
                     }
                 }
             }
-        }
-    }
-
-    /// A snapshot saved before a cleanup holds only the packages being removed,
-    /// so everything else on the Mac would look newly added. Leave those out.
-    private func reportedChanges(since snapshot: Snapshot) -> SnapshotChangeSet {
-        let changes = snapshotChanges(from: snapshot, to: coordinator.packages)
-        switch snapshot.reason {
-        case .preCleanup, .preUninstall:
-            return SnapshotChangeSet(
-                added: [],
-                removed: changes.removed,
-                versionChanged: changes.versionChanged
-            )
-        case .manual, .autoFirstScan:
-            return changes
         }
     }
 
@@ -443,7 +427,7 @@ private struct RestoreChecklistSheet: View {
     let missingPackages: [MissingPackage]
 
     @State private var selectedIDs: Set<String>
-    @State private var generatedScript: String? = nil
+    @State private var generatedScript: GeneratedReinstallScript?
     @Environment(\.dismiss) private var dismiss
 
     init(snapshot: Snapshot, missingPackages: [MissingPackage]) {
@@ -457,7 +441,8 @@ private struct RestoreChecklistSheet: View {
             ScriptSheetView(
                 title: "Reinstall Script",
                 filename: "installory-reinstall.sh",
-                scriptText: script
+                scriptText: script.scriptText,
+                pasteableText: script.pasteableText
             )
         } else {
             checklistView
@@ -549,8 +534,7 @@ private struct RestoreChecklistSheet: View {
             Spacer()
             Button {
                 let selected = missingPackages.filter { selectedIDs.contains($0.id) }
-                let result = ReinstallScriptGenerator().generate(missing: selected)
-                generatedScript = result.scriptText
+                generatedScript = ReinstallScriptGenerator().generate(missing: selected)
             } label: {
                 Label(
                     "Generate Reinstall Script (\(selectedIDs.count))",
