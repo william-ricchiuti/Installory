@@ -135,8 +135,8 @@ struct OnboardingView: View {
                 )
                 OnboardingBullet(
                     systemImage: "leaf",
-                    title: "What\u{2019}s safe to clean up",
-                    detail: "Clear verdicts, so you know what you can remove."
+                    title: "What you could clean up",
+                    detail: "See what other tools depend on, so you can decide what to remove."
                 )
             }
             Text("A colored label on each tool shows which installer added it.")
@@ -177,7 +177,7 @@ struct OnboardingView: View {
         return OnboardingPageLayout(
             systemImage: "folder.badge.person.crop",
             title: "Allow your home folder",
-            message: "macOS keeps apps out of your folders until you pick them. Installory needs your home folder (\(homeFolderName)) to find your packages and AI tools. It can only read, never write."
+            message: "macOS keeps apps out of your folders until you pick them. Installory needs your home folder (\(homeFolderName)) to find your packages, AI tools and projects. It can only read, never write."
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 OnboardingGrantRow(
@@ -202,6 +202,12 @@ struct OnboardingView: View {
             }
 
             OnboardingReadsList()
+
+            Text("Keep projects in Documents or Desktop? Installory skips those folders unless you add them yourself.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(spacing: 6) {
                 if plan.showsHomebrewButton, let brew = plan.homebrewPath {
@@ -230,7 +236,7 @@ struct OnboardingView: View {
             Toggle(isOn: historyBinding) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Show how each tool was installed")
-                    Text("Off by default. Everything is redacted and stays on your Mac.")
+                    Text("Off by default. Passwords and keys it recognizes are masked, and everything stays on your Mac.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }

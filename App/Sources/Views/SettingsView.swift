@@ -62,7 +62,7 @@ private struct GeneralTab: View {
 
             Section {
                 Button("Show Onboarding Again") { coordinator.resetOnboarding() }
-                Text("Re-displays the welcome flow on next launch.")
+                Text("Opens the welcome guide in the main window.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
@@ -172,6 +172,7 @@ private struct PrivacyTab: View {
                         Text("\u{2022} ~/.local/share/fish/fish_history")
                         Text("\u{2022} ~/.claude/projects/")
                         Text("\u{2022} ~/.codex/sessions/")
+                        Text("\u{2022} ~/.codex/archived_sessions/")
                         Text("\u{2022} ~/.local/share/opencode/opencode.db")
                     }
                     .font(.system(.caption, design: .monospaced))
@@ -190,10 +191,13 @@ private struct PrivacyTab: View {
                                 .foregroundStyle(.green)
                         }
                         .font(.callout)
-                        Button("Revoke Access", role: .destructive) {
+                        Button("Remove Home Folder Access", role: .destructive) {
                             coordinator.revokeProvenanceAccess()
                         }
                         .disabled(coordinator.isScanning)
+                        Text("This also stops AI Setup, and scans of the tools in your home folder, until you allow it again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     } else {
                         // On but not running: say so plainly instead of
                         // looking active (common right after upgrading to 1.6).
@@ -209,7 +213,7 @@ private struct PrivacyTab: View {
                             Task { await coordinator.requestProvenanceAccess() }
                         }
                         .disabled(coordinator.isScanning)
-                        Text("Installory will ask you to select your home folder so it can read shell history and agent session logs. You can revoke access at any time.")
+                        Text("Installory will ask you to select your home folder so it can read shell history and agent session logs. You can take this access back here at any time.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
