@@ -316,7 +316,12 @@ struct RootView: View {
             BaselineCompareView()
                 .environment(coordinator)
         }
-        .actionErrorAlert(coordinator: coordinator)
+        // A window can't show an alert over its own sheet, so the guide and the
+        // comparison show errors themselves while they are open.
+        .actionErrorAlert(
+            coordinator: coordinator,
+            isActive: coordinator.onboardingCompleted && !showingBaselineCompare
+        )
     }
 
     // MARK: - Destinations
@@ -394,11 +399,11 @@ private struct ClipboardNoticeView: View {
 extension View {
     /// Surfaces a failed user-initiated action (export, manual snapshot) as an alert.
     /// Applied wherever those actions can be triggered — the main window and Settings.
-    func actionErrorAlert(coordinator: AppCoordinator) -> some View {
+    func actionErrorAlert(coordinator: AppCoordinator, isActive: Bool = true) -> some View {
         alert(
             "Something didn\u{2019}t work",
             isPresented: Binding(
-                get: { coordinator.actionError != nil },
+                get: { isActive && coordinator.actionError != nil },
                 set: { if !$0 { coordinator.dismissActionError() } }
             )
         ) {

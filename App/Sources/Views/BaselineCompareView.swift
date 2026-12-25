@@ -19,6 +19,8 @@ struct BaselineCompareView: View {
         }
         .padding(24)
         .frame(minWidth: 640, minHeight: 480)
+        // Import Another Saved Setup can fail while this sheet is open.
+        .actionErrorAlert(coordinator: coordinator)
         .sheet(isPresented: $showingReinstallScript) {
             if let changeSet = coordinator.baselineChangeSet {
                 reinstallScriptSheet(changeSet)

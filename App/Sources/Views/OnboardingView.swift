@@ -37,6 +37,7 @@ struct OnboardingView: View {
             guard !isRequestingAccess, let destination = page.escapeDestination else { return }
             go(to: destination)
         }
+        .actionErrorAlert(coordinator: coordinator)
     }
 
     // MARK: - Chrome

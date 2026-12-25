@@ -163,7 +163,8 @@ enum OnboardingFinish {
 enum OnboardingReadsCopy {
     static let reads = [
         "Package folders (Homebrew, ~/.nvm, ~/.cargo, Python)",
-        "AI tool settings (~/.claude, ~/.codex, ~/.cursor, ~/.config/opencode, ~/.gemini)",
+        "AI tool settings (~/.claude, ~/.codex, ~/.cursor, ~/.config/opencode, ~/.gemini, ~/.codeium/windsurf)",
+        "A few tool folders in ~/Library (Claude Desktop, VS Code, pipx, fnm, pnpm)",
         "Editor extensions",
         "Project folders directly in your home folder (names, sizes, AI instruction files)",
     ]

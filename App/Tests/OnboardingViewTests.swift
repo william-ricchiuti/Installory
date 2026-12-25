@@ -127,6 +127,9 @@ struct OnboardingViewTests {
         #expect(OnboardingReadsCopy.neverReadsLead == "It doesn\u{2019}t open:")
         // Project folders in home are opened too, so the page has to say so.
         #expect(reads.contains("Project folders directly in your home folder"))
+        // Library is easy to take for private, so say which parts are read.
+        #expect(reads.contains("~/Library (Claude Desktop, VS Code, pipx, fnm, pnpm)"))
+        #expect(reads.contains("~/.codeium/windsurf"))
         #expect(OnboardingReadsCopy.neverReadsTitle == "Doesn\u{2019}t open")
         #expect(!OnboardingReadsCopy.neverReadsTitle.lowercased().contains("never"))
     }

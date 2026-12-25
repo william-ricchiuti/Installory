@@ -1535,8 +1535,9 @@ final class AppCoordinator {
         return true
     }
 
-    /// Takes back one folder. Results that came from it stay until the next
-    /// scan, except projects, whose folders Installory can no longer open.
+    /// Takes back one folder. Packages found in it stay listed, because a
+    /// folder that can't be read says nothing about what is installed there.
+    /// Projects go, since Installory can no longer open them.
     func removeFolderAccess(path: String) {
         let coveredHome = provenanceAccessGranted
         folderAccess.remove(path: path)
