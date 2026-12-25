@@ -77,6 +77,7 @@ enum SecretRedaction {
     private static let locationEndings: Set<String> = ["PATH", "DIR", "DIRECTORY", "FILE", "SOCK", "SOCKET"]
     private static let settingEndings: Set<String> = [
         "MODE", "TYPE", "METHOD", "PROVIDER", "NAME", "STRATEGY", "SCHEME", "BACKEND", "HELPER", "ALGORITHM",
+        "USER", "USERNAME",
     ]
     private static let addressEndings: Set<String> = ["URL", "URI", "ENDPOINT", "HOST"]
 
@@ -268,6 +269,12 @@ enum SecretRedaction {
         #"\btwine\b[^\n|;&]{0,200}?\s-p\s{1,8}"#,
         #"\bredis-cli\b[^\n|;&]{0,200}?\s-a\s{1,8}"#,
         #"\bsecurity\s{1,8}add-(?:generic|internet)-password\b[^\n|;&]{0,200}?\s-w\s{1,8}(?!-)"#,
+        #"\bsecurity\s{1,8}(?:unlock-keychain|create-keychain|set-key-partition-list)\b[^\n|;&]{0,200}?\s-[pk]\s{1,8}(?!-)"#,
+        #"\bvault\s{1,8}login\s{1,8}(?!-)"#,
+        #"\bhtpasswd\s{1,8}-[A-Za-z]{0,6}b[A-Za-z]{0,6}\s{1,8}\S{1,200}\s{1,8}\S{1,100}\s{1,8}"#,
+        #"\bopenssl\s{1,8}enc\b[^\n|;&]{0,200}?\s-k\s{1,8}"#,
+        // A `.netrc` line.
+        #"\blogin\s{1,8}\S{1,100}\s{1,8}password\s{1,8}"#,
         #"\bgh\s{1,8}secret\s{1,8}set\b[^\n|;&]{0,200}?\s(?:-b|--body)(?:\s{1,8}|=)"#,
     ]
 
@@ -432,8 +439,8 @@ enum SecretRedaction {
             result = redactingValues(after: pattern, in: result, replacement: replacement) { key, separator, value in
                 // `--password --verbose`: the next flag isn't the value.
                 if separator.allSatisfy(\.isWhitespace), looksLikeFlag(value) { return false }
-                // `npm run auth:login`, `docker pull auth:latest`.
-                if separator == ":", isPlainLabel(key: key, value: value) { return false }
+                // `npm run auth:login`, `docker pull auth:latest`, `fix auth: handle …`.
+                if separator.trimmingCharacters(in: .whitespaces) == ":", isPlainLabel(key: key, value: value) { return false }
                 return isSecretPair(key: key, value: value, inShell: true)
             }
         }
@@ -451,7 +458,7 @@ enum SecretRedaction {
         let segments = nameSegments(key)
         return segments.count == 1
             && !segments.contains { $0.contains("PASS") || $0.contains("PWD") || $0.contains("SECRET") }
-            && matches(#"^(?:[a-z][a-z:_-]{0,15}|v?[0-9]+(?:\.[0-9]+){1,3})\*?$"#, value)
+            && matches(#"^(?:[a-z][a-z:_-]{0,11}|v?[0-9]+(?:\.[0-9]+){1,3})\*?$"#, value)
     }
 
     /// Replaces the value that follows each match of `pattern`. Groups 2 and 3
@@ -565,7 +572,7 @@ enum SecretRedaction {
     /// already redacted.
     static func isHarmlessValue(_ raw: String, key: String = "", inShell: Bool = false) -> Bool {
         let value = unquoted(raw).trimmingCharacters(in: .whitespaces)
-        if value.isEmpty || value == "*" { return true }
+        if ["", "*", "<", ">", "<<"].contains(value) { return true }
         let lowered = value.lowercased()
         if ["true", "false", "yes", "no", "on", "off", "null", "none"].contains(lowered) { return true }
         if value.allSatisfy({ $0.isNumber || $0 == "." }) {

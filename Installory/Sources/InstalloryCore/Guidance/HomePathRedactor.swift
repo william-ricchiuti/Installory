@@ -35,7 +35,8 @@ public struct HomePathRedactor: Sendable, Equatable {
     public func redact(text: String) -> String {
         guard homePath.count > 1 else { return text }
         let end = #"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"#
-        let path = #"(?:(?<![A-Za-z0-9_./~-])|(?<=file://))"# + NSRegularExpression.escapedPattern(for: homePath) + end
+        // Claude Code writes a full path in a rule with two slashes: `Read(//Users/a/x)`.
+        let path = #"(?:(?<![A-Za-z0-9_./~:-])/|(?<![A-Za-z0-9_.~-]))"# + NSRegularExpression.escapedPattern(for: homePath) + end
         let dashed = String(homePath.map { $0.isLetter || $0.isNumber ? $0 : "-" })
         let folder = "(?<![A-Za-z0-9_-])" + NSRegularExpression.escapedPattern(for: dashed) + "(?![A-Za-z0-9_])"
         var value = text

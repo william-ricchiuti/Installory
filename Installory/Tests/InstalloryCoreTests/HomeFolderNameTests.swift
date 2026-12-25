@@ -12,7 +12,7 @@ struct HomeFolderNameTests {
         ("</Users/tester>", "<~>"), ("HOME=/Users/tester&x", "HOME=~&x"), ("/users/tester/x", "~/x"),
         ("projects/-Users-tester-code", "projects/~-code"), ("file:///Users/tester/x", "file://~/x"),
         ("/Volumes/B/Users/tester/x", "/Volumes/B/Users/tester/x"), ("/Users/tester2/x", "/Users/tester2/x"),
-        ("/Users/tester.old/x", "/Users/tester.old/x"),
+        ("Read(//Users/tester/code/**)", "Read(~/code/**)"), ("/Users/tester.old/x", "/Users/tester.old/x"),
     ])
     func promptText(input: String, expected: String) { #expect(prompt.redact(text: input) == expected) }
 

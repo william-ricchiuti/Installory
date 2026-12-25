@@ -80,6 +80,11 @@ struct SecretRedactionShapeTests {
         "gh secret set NAME --body \(s)",
         "security add-generic-password -a me -w \(s)",
         "export JWT=\(s)",
+        "security unlock-keychain -p \(s) login.keychain",
+        "vault login \(s)",
+        "htpasswd -b users me \(s)",
+        "openssl enc -aes-256-cbc -k \(s) -in x",
+        "echo \"machine h login me password \(s)\" >> ~/.netrc",
         "PASSWORD=ab,\(s) go",
         "PASSWORD=ab\\ \(s) go",
         "PASSWORD=\"ab\\\"\(s)\" go",
@@ -124,7 +129,8 @@ struct SecretRedactionShapeTests {
         "Bash(security find-generic-password:*)", "Bash(npm run auth:login)",
         "pip install google-auth==2.29.0", "pip install django-rest-knox-token==4.2",
         "brew install bearer semgrep", "pip install basic requests", "npm i -g token foo-cli",
-        "wget --no-auth wget", "tool --auth-type legacy run", "tool --password --verbose",
+        "git commit -m 'fix auth: handle token refresh'", "gh auth login --with-token < token.txt", "vault login -method=oidc",
+        "helm install x --set auth.user=me", "wget --no-auth wget", "tool --auth-type legacy run", "tool --password --verbose",
         "git clone git+ssh://git@github.com/o/r.git", "git clone ssh://git@github.com:22/o/r",
         "npm i https://registry.npmjs.org/@scope/pkg/-/pkg-1.2.3.tgz", "open https://unpkg.com/react@18.2.0/index.js",
         "npm i -g task-management-tool-number-1-forever", "docker run -p 8080:80 nginx",
@@ -197,7 +203,7 @@ struct SecretRedactionShapeTests {
         ["-y", "@modelcontextprotocol/server-filesystem@1.2.3", "/Users/x/code"], ["mcp-remote", "https://mcp.example.com/sse"],
         ["run", "--rm", "-i", "-p", "8080:80", "img:1.2@sha256:abcdef"], ["exec", "npm:foo@1.2.0"], ["--auth-type", "legacy"],
         ["run", "-e", "API_KEY", "img"], ["--env=API_KEY=${API_KEY}"], ["--token", "$TOKEN"], ["-k", "/etc/key"],
-        ["--api-key", "<your key>"], ["-print", "-port=8080"], ["--port", "${PORT}"], ["git+ssh://git@github.com/o/r"],
+        ["--api-key", "<your key>"], ["-print", "-port=8080"], ["-u", "https://x"], ["--port", "${PORT}"], ["git+ssh://git@github.com/o/r"],
     ])
     func plainArguments(args: [String]) {
         let result = M.maskArguments(args)

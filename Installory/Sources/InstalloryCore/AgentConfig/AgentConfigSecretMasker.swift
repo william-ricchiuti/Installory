@@ -245,7 +245,7 @@ enum AgentConfigSecretMasker {
         // `-p 8080` / `-p 8080:80/tcp` is far more often a port (mapping) than a password.
         if flag == "-p", matches(#"^[0-9.:\[\]]+(?:/(?:tcp|udp))?$"#, value) { return (value, false) }
         // `user:pass`: keep the user name, mask the password.
-        if flag == "-u" || flag == "--user", let colon = value.firstIndex(of: ":") {
+        if flag == "-u" || flag == "--user", !value.contains("://"), let colon = value.firstIndex(of: ":") {
             let user = String(value[..<colon])
             let password = String(value[value.index(after: colon)...])
             if password.isEmpty || isReference(password) { return (value, false) }
@@ -253,7 +253,7 @@ enum AgentConfigSecretMasker {
             if !user.isEmpty, user.allSatisfy(\.isNumber), password.allSatisfy(\.isNumber) { return (value, false) }
             return (user + ":" + shortMask, true)
         }
-        if flag == "-u" || flag == "--user" { return (value, false) }
+        if flag == "-u" || flag == "--user" { return value.contains("://") ? nil : (value, false) }
         return (mask(value), true)
     }
 
