@@ -29,3 +29,24 @@ struct ProvenancePersistenceClient: Sendable {
         )
     }
 }
+
+/// The same kind of boundary for pins, notes and hidden packages.
+struct PackageUserStatePersistenceClient: Sendable {
+    let fetchAll: @Sendable () async throws -> [PackageUserState]
+    let upsert: @Sendable (PackageUserState) async throws -> Void
+
+    init(
+        fetchAll: @escaping @Sendable () async throws -> [PackageUserState],
+        upsert: @escaping @Sendable (PackageUserState) async throws -> Void
+    ) {
+        self.fetchAll = fetchAll
+        self.upsert = upsert
+    }
+
+    init(dao: PackageUserStateDAO) {
+        self.init(
+            fetchAll: { try await dao.fetchAll() },
+            upsert: { try await dao.upsert($0) }
+        )
+    }
+}

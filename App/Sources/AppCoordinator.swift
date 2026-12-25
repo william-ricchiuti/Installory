@@ -24,6 +24,9 @@ typealias SnapshotCaptureOperation = @Sendable (
 
 typealias SnapshotListOperation = @Sendable () async throws -> [SnapshotSummary]
 
+/// Builds the scanners for one scan from the folders it may read.
+typealias ScannerFactory = @MainActor (_ grantedURLs: [URL]) -> [any PackageScanner]
+
 private struct PersistenceResources: Sendable {
     let database: Database
     let packageDAO: PackageDAO
@@ -70,6 +73,20 @@ final class AppCoordinator {
     private(set) var isScanning = false
     private(set) var lastScanCompletedAt: Date?
 
+    /// Counts how often sample data was loaded or left. Work that waits for
+    /// something (a scan, a database read) remembers the value it started with
+    /// and publishes nothing when it has changed, so real results never appear
+    /// under the sample data banner and sample rows are never saved.
+    @ObservationIgnored private var sessionGeneration = 0
+    /// Set when a folder is allowed or removed during a scan. The running scan
+    /// can't see that change, so it goes round once more before it ends.
+    @ObservationIgnored private var rescanRequested = false
+    /// Set when sample data interrupted a scan, or a folder was allowed while
+    /// sample data was showing. Leaving sample data then always scans.
+    @ObservationIgnored private var scanAfterDemo = false
+    /// Replaces the real scanners in tests.
+    @ObservationIgnored private let scannerFactory: ScannerFactory?
+
     /// True while install history (provenance) is being collected after a
     /// scan. Scan results are already visible; this only drives a small
     /// "Updating install history…" status. At most one collection runs: a new
@@ -98,7 +115,11 @@ final class AppCoordinator {
     var sortOrder: PackageSortOrder = .recentlyInstalled
     var inventoryViewMode: InventoryViewMode = .list
     var tableSortOrder: [PackageTableSortDescriptor] = PackageTableSortDescriptor.defaultOrder
-    var selectedPackage: Package?
+    var selectedPackage: Package? {
+        didSet {
+            if selectedPackage != nil { closingNote = nil }
+        }
+    }
 
     /// Incremented by ⌘F; searchable views observe it to focus their field.
     private(set) var searchFocusRequest = 0
@@ -258,7 +279,7 @@ final class AppCoordinator {
     private var packageDAO: PackageDAO?
     private var scanRunDAO: ScanRunDAO?
     private var provenancePersistence: ProvenancePersistenceClient?
-    private var packageUserStateDAO: PackageUserStateDAO?
+    private var packageUserStatePersistence: PackageUserStatePersistenceClient?
     private var dataDirectory: URL?
     @ObservationIgnored private var persistenceInitializationTask: Task<
         PersistenceInitializationResult,
@@ -276,6 +297,23 @@ final class AppCoordinator {
 
     /// Per-package user annotations (hidden, pinned, note) keyed by package ID.
     private(set) var packageUserStates: [String: PackageUserState] = [:]
+    /// True once the saved annotations were read. Every save writes a whole row
+    /// from memory, so saving before that would erase what is stored.
+    @ObservationIgnored private var userStatesLoaded = false
+    /// The latest annotation save. Each save waits for the one before it.
+    @ObservationIgnored private var userStateWriteTask: Task<Void, Never>?
+    /// The saved inventory couldn't be read at launch; the next scan retries.
+    @ObservationIgnored private var inventoryLoadFailed = false
+
+    /// The detail view hands in its note draft just after it closes. When
+    /// sample data is loaded or left, that is after the annotations were
+    /// swapped, so remember which side the draft belongs to.
+    private struct ClosingNote {
+        let packageID: String
+        let state: PackageUserState?
+        let canSave: Bool
+    }
+    @ObservationIgnored private var closingNote: ClosingNote?
 
     /// Development projects discovered under the user's granted project
     /// directories. In-memory only — recomputed on each scan, never persisted.
@@ -334,12 +372,16 @@ final class AppCoordinator {
         dataDirectoryOverride: URL? = nil,
         provenancePersistenceOverride: ProvenancePersistenceClient? = nil,
         snapshotCaptureOverride: SnapshotCaptureOperation? = nil,
-        snapshotListOverride: SnapshotListOperation? = nil
+        snapshotListOverride: SnapshotListOperation? = nil,
+        packageUserStatePersistenceOverride: PackageUserStatePersistenceClient? = nil,
+        scannersOverride: ScannerFactory? = nil
     ) {
+        scannerFactory = scannersOverride
         migrateLegacyDefaultsIfNeeded()
         snapshotCapture = snapshotCaptureOverride
         snapshotList = snapshotListOverride
         provenancePersistence = provenancePersistenceOverride
+        packageUserStatePersistence = packageUserStatePersistenceOverride
 
         let defaultDataDirectory = FileManager.default.urls(
             for: .applicationSupportDirectory,
@@ -404,14 +446,19 @@ final class AppCoordinator {
     /// the app into demo mode. No filesystem, database, or network access occurs.
     func enterDemoMode() {
         stopInstallHistoryCollection()
+        if isScanning { scanAfterDemo = true }
+        beginNewSession()
         isDemoMode = true
-        isScanning = false
         searchQuery = ""
         // Home first: the checkup is what sample data is meant to show.
         sidebarSelection = .dashboard
         selectedPackage = nil
         isCleanupMode = false
         selectedForCleanup = []
+        // Real notes, projects and an imported setup don't belong in sample data.
+        packageUserStates = [:]
+        projectWorkspaces = []
+        baselinePayload = nil
         packages = DemoData.packages()
         replaceDemoSnapshots(with: DemoData.snapshots())
         scanStatuses = [:]
@@ -426,7 +473,11 @@ final class AppCoordinator {
 
     /// Leaves demo mode and restores the real (possibly empty) local state.
     func exitDemoMode() {
+        beginNewSession()
         isDemoMode = false
+        packageUserStates = [:]
+        userStatesLoaded = false
+        projectWorkspaces = []
         packages = []
         lastScanCompletedAt = nil
         snapshots = []
@@ -444,10 +495,37 @@ final class AppCoordinator {
         agentConfigAuditedAt = nil
         onboardingCompleted = UserDefaults.standard.bool(forKey: DefaultsKey.onboardingCompleted)
         hasHydratedPersistedState = false
+        let needsScan = scanAfterDemo
+        scanAfterDemo = false
         Task {
             await hydratePersistedState()
-            await autoScanIfNeeded()
+            if needsScan {
+                await refresh()
+            } else {
+                await autoScanIfNeeded()
+            }
         }
+    }
+
+    /// Shared start of loading and leaving sample data. A scan that is still
+    /// running notices the new session and stops without publishing anything,
+    /// so its scanning state is cleared here on its behalf.
+    private func beginNewSession() {
+        let closing = selectedPackage.map { package in
+            ClosingNote(
+                packageID: package.id,
+                state: packageUserStates[package.id],
+                canSave: !isDemoMode && userStatesLoaded
+            )
+        }
+        sessionGeneration &+= 1
+        rescanRequested = false
+        isScanning = false
+        inFlightManagers = []
+        cleanupResult = nil
+        pendingRemovalPackages = nil
+        selectedPackage = nil
+        closingNote = closing
     }
 
     // MARK: - Computed: packages
@@ -875,12 +953,36 @@ final class AppCoordinator {
     /// empty draft writes nothing.
     @discardableResult
     func saveNoteDraftIfChanged(_ draft: String, for packageID: String) -> Bool {
-        let stored = note(for: packageID) ?? ""
-        let draftIsEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let storedIsEmpty = stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard draft != stored, !(draftIsEmpty && storedIsEmpty) else { return false }
+        if let closing = closingNote, closing.packageID == packageID {
+            // Sample data was just loaded or left. A real draft goes to disk
+            // without showing up in the sample; a sample draft is dropped.
+            closingNote = nil
+            guard closing.canSave, Self.noteDraft(draft, differsFrom: closing.state?.note) else {
+                return false
+            }
+            saveUserState(PackageUserState(
+                packageId: packageID,
+                isHidden: closing.state?.isHidden ?? false,
+                isPinned: closing.state?.isPinned ?? false,
+                note: Self.storedNote(from: draft),
+                updatedAt: Date()
+            ))
+            return true
+        }
+        guard Self.noteDraft(draft, differsFrom: note(for: packageID)) else { return false }
         setNote(draft, for: packageID)
         return true
+    }
+
+    private static func noteDraft(_ draft: String, differsFrom note: String?) -> Bool {
+        let stored = note ?? ""
+        return draft != stored
+            && !(storedNote(from: draft) == nil && storedNote(from: stored) == nil)
+    }
+
+    /// A blank note is stored as no note.
+    private static func storedNote(from draft: String) -> String? {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft
     }
 
     func setNote(_ note: String, for packageID: String) {
@@ -889,9 +991,7 @@ final class AppCoordinator {
             packageID: packageID,
             isHidden: existing?.isHidden ?? false,
             isPinned: existing?.isPinned ?? false,
-            note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : note
+            note: Self.storedNote(from: note)
         )
     }
 
@@ -901,6 +1001,10 @@ final class AppCoordinator {
         isPinned: Bool,
         note: String?
     ) {
+        guard isDemoMode || userStatesLoaded || packageUserStatePersistence == nil else {
+            actionError = "Installory couldn\u{2019}t read your saved notes, pins and hidden packages, so this change wasn\u{2019}t made. What you saved before is untouched. Refresh to try again."
+            return
+        }
         let state = PackageUserState(
             packageId: packageID,
             isHidden: isHidden,
@@ -909,10 +1013,42 @@ final class AppCoordinator {
             updatedAt: Date()
         )
         packageUserStates[packageID] = state
-        if let dao = packageUserStateDAO {
-            Task.detached(priority: .utility) { [state] in
-                try? await dao.upsert(state)
+        if isHidden { selectedForCleanup.remove(packageID) }
+        // Sample data stays in memory.
+        if !isDemoMode { saveUserState(state) }
+    }
+
+    /// Saves one annotation after any earlier save has finished, so the newest
+    /// change is always the one that stays.
+    private func saveUserState(_ state: PackageUserState) {
+        guard let client = packageUserStatePersistence else { return }
+        let previous = userStateWriteTask
+        userStateWriteTask = Task { [weak self] in
+            await previous?.value
+            do {
+                try await client.upsert(state)
+            } catch {
+                self?.storageWarning = "Couldn't save your latest pin, note or hidden package to the local cache, so it won't be remembered next launch."
             }
+        }
+    }
+
+    /// Reads the saved annotations into memory. Returns false when the read
+    /// failed. Nothing is published once `session` is over.
+    private func loadUserStates(session: Int) async -> Bool {
+        guard let client = packageUserStatePersistence else { return true }
+        await userStateWriteTask?.value
+        do {
+            let loaded = try await client.fetchAll()
+            guard session == sessionGeneration else { return true }
+            packageUserStates = Dictionary(
+                loaded.map { ($0.packageId, $0) },
+                uniquingKeysWith: { _, newest in newest }
+            )
+            userStatesLoaded = true
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -979,7 +1115,11 @@ final class AppCoordinator {
                     dao: resources.provenanceDAO
                 )
             }
-            packageUserStateDAO = resources.packageUserStateDAO
+            if packageUserStatePersistence == nil {
+                packageUserStatePersistence = PackageUserStatePersistenceClient(
+                    dao: resources.packageUserStateDAO
+                )
+            }
             storageWarning = nil
             return true
         case .failed(let reason):
@@ -992,15 +1132,16 @@ final class AppCoordinator {
     /// preference. Opening/migrating SQLite and reads that can block use a
     /// detached task; actor-backed snapshot/provenance reads suspend MainActor.
     func hydratePersistedState() async {
-        guard !isDemoMode, !hasHydratedPersistedState else {
-            return
-        }
-        if isHydratingPersistedState {
+        guard !isDemoMode else { return }
+        // Join a load that is already running. It stops early when sample data
+        // was loaded meanwhile, so check again afterwards.
+        while isHydratingPersistedState {
             await withCheckedContinuation { continuation in
                 hydrationWaiters.append(continuation)
             }
-            return
         }
+        guard !isDemoMode, !hasHydratedPersistedState else { return }
+        let session = sessionGeneration
         isHydratingPersistedState = true
         defer {
             isHydratingPersistedState = false
@@ -1011,22 +1152,33 @@ final class AppCoordinator {
             }
         }
 
-        guard await initializePersistenceIfNeeded() else {
+        let isPersistenceReady = await initializePersistenceIfNeeded()
+        guard session == sessionGeneration else { return }
+        guard isPersistenceReady else {
             hasHydratedPersistedState = true
             return
         }
 
         var failures: [String] = []
 
+        // Before the packages: once they show, they can be pinned or hidden.
+        let areUserStatesRead = await loadUserStates(session: session)
+        if !areUserStatesRead {
+            failures.append("notes, pins and hidden packages")
+        }
+        guard session == sessionGeneration else { return }
+
         if let dao = packageDAO {
             do {
                 let loaded = try await Task.detached(priority: .utility) {
                     try dao.loadAll()
                 }.value
-                guard !isDemoMode else { return }
+                guard session == sessionGeneration else { return }
+                inventoryLoadFailed = false
                 packages = loaded
                 reconcileInventorySelections()
             } catch {
+                inventoryLoadFailed = true
                 failures.append("package inventory")
             }
         }
@@ -1036,7 +1188,7 @@ final class AppCoordinator {
                 let loaded = try await Task.detached(priority: .utility) {
                     try dao.mostRecentCompletedAt()
                 }.value
-                guard !isDemoMode else { return }
+                guard session == sessionGeneration else { return }
                 lastScanCompletedAt = loaded
             } catch {
                 failures.append("last scan date")
@@ -1046,7 +1198,7 @@ final class AppCoordinator {
         if let snapshotList {
             do {
                 let loaded = try await snapshotList()
-                guard !isDemoMode else { return }
+                guard session == sessionGeneration else { return }
                 replaceSnapshotSummaries(with: loaded)
             } catch {
                 failures.append("snapshots")
@@ -1056,7 +1208,7 @@ final class AppCoordinator {
         if let persistence = provenancePersistence {
             do {
                 let loaded = try await persistence.fetchAll()
-                guard !isDemoMode else { return }
+                guard session == sessionGeneration else { return }
                 provenanceByPackageId = Dictionary(
                     loaded.map { ($0.packageId, $0) },
                     uniquingKeysWith: { _, newest in newest }
@@ -1066,22 +1218,7 @@ final class AppCoordinator {
             }
         }
 
-        if let dao = packageUserStateDAO {
-            do {
-                let loaded = try await Task.detached(priority: .utility) {
-                    try await dao.fetchAll()
-                }.value
-                guard !isDemoMode else { return }
-                packageUserStates = Dictionary(
-                    loaded.map { ($0.packageId, $0) },
-                    uniquingKeysWith: { _, newest in newest }
-                )
-            } catch {
-                failures.append("package annotations")
-            }
-        }
-
-        guard !isDemoMode else { return }
+        guard session == sessionGeneration else { return }
         hasHydratedPersistedState = true
         if failures.isEmpty {
             storageWarning = nil
@@ -1138,13 +1275,17 @@ final class AppCoordinator {
 
 
     func refresh() async {
-        // In demo mode a "scan" just re-seeds the sample inventory — there is
-        // nothing on disk to read.
+        // There is nothing on disk to read for sample data. Only the "last
+        // scanned" times change; the user stays where they are.
         guard !isDemoMode else {
-            enterDemoMode()
+            lastScanCompletedAt = Date()
+            agentConfigAuditedAt = Date()
             return
         }
         await hydratePersistedState()
+        if !isDemoMode, !userStatesLoaded {
+            _ = await loadUserStates(session: sessionGeneration)
+        }
         await scan(userInitiated: true)
         await refreshSnapshots()
     }
@@ -1153,16 +1294,22 @@ final class AppCoordinator {
     /// Useful after the user fixes a perms issue or grants a new directory.
     func rescan(manager: PackageManager) async {
         guard !isDemoMode, !isScanning else { return }
+        let session = sessionGeneration
         isScanning = true
         inFlightManagers = [manager]
         defer {
-            isScanning = false
-            inFlightManagers = []
+            if session == sessionGeneration {
+                isScanning = false
+                inFlightManagers = []
+            }
         }
         await cancelInstallHistoryCollection()
+        guard session == sessionGeneration else { return }
         // Restart install history for the updated inventory on every exit;
         // runs after packageDAO.replaceAll below, so FK constraints hold.
-        defer { startInstallHistoryCollection() }
+        defer {
+            if session == sessionGeneration { startInstallHistoryCollection() }
+        }
 
         var accessedURLs: [URL] = []
         for (_, data) in folderAccess.grantedBookmarks() {
@@ -1197,7 +1344,7 @@ final class AppCoordinator {
                 )
             }
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, session == sessionGeneration else { return }
         packages = updated
         scanStatuses = updatedStatuses
         reconcileInventorySelections()
@@ -1265,6 +1412,11 @@ final class AppCoordinator {
     func completeOnboarding() {
         onboardingCompleted = true
         UserDefaults.standard.set(true, forKey: DefaultsKey.onboardingCompleted)
+        // Scans during the guide don't take the first snapshot, because more
+        // folders may still be allowed. A running scan takes it when it ends.
+        if !isScanning {
+            Task { await captureAutomaticFirstScanSnapshotIfNeeded() }
+        }
     }
 
     // MARK: - Rating prompt
@@ -1559,7 +1711,9 @@ final class AppCoordinator {
     /// selection, so a scan landing meanwhile cannot change what is removed.
     func confirmRemoval(packages: [Package], takeSnapshot: Bool, remember: Bool) async {
         guard !isPreparingRemovalScript else { return }
-        if remember {
+        // A choice made while trying sample data must not change what happens
+        // to a real removal later.
+        if remember, !isDemoMode {
             snapshotBeforeRemoval = takeSnapshot ? .always : .never
             persistSettings()
         }
@@ -1578,6 +1732,9 @@ final class AppCoordinator {
     /// Generates a cleanup script, optionally capturing a snapshot first.
     func generateAndShowCleanupScript(packages packagesToRemove: [Package], captureSnapshot: Bool) async {
         guard !packagesToRemove.isEmpty else { return }
+        // Both can change while the snapshot is being saved.
+        let session = sessionGeneration
+        let strategy = removalStrategy
 
         var snapshotCtx: SnapshotContext? = nil
         var snapshotFailed = false
@@ -1601,8 +1758,11 @@ final class AppCoordinator {
             }
         }
 
+        // Sample data was loaded or left meanwhile; this script isn't for it.
+        guard session == sessionGeneration else { return }
+
         let generator = ScriptGenerator()
-        let script = generator.generate(packages: packagesToRemove, snapshot: snapshotCtx, strategy: removalStrategy)
+        let script = generator.generate(packages: packagesToRemove, snapshot: snapshotCtx, strategy: strategy)
         let restoreScript = ReinstallScriptGenerator().generate(removing: packagesToRemove)
         cleanupResult = CleanupResult(
             script: script,
@@ -1763,16 +1923,95 @@ final class AppCoordinator {
     ///   automatic launch scan never does.
     func scan(userInitiated: Bool = false) async {
         guard !isDemoMode else { return }
-        guard !isScanning else { return }
-        isScanning = true
-        let scanStartedAt = Date()
-        defer {
-            isScanning = false
-            inFlightManagers = []
+        guard !isScanning else {
+            // The user allowed a folder that the running scan can't see.
+            if userInitiated { rescanRequested = true }
+            return
         }
+        let session = sessionGeneration
+        isScanning = true
+        defer {
+            // After sample data was loaded or left, these describe another scan.
+            if session == sessionGeneration {
+                isScanning = false
+                inFlightManagers = []
+            }
+        }
+        repeat {
+            rescanRequested = false
+            await performScanPass(session: session)
+            guard !Task.isCancelled, session == sessionGeneration else { return }
+        } while rescanRequested
+
+        // During the first-run guide more folders may still be allowed, so
+        // `completeOnboarding()` takes this snapshot instead.
+        if onboardingCompleted {
+            await captureAutomaticFirstScanSnapshotIfNeeded()
+            guard !Task.isCancelled, session == sessionGeneration else { return }
+        }
+        // After the AI setup audit, so the checkup that gates the review
+        // request reflects this scan's findings rather than the previous one.
+        if userInitiated {
+            requestReviewIfAppropriate()
+        }
+
+        // MARK: Provenance collection (gated by user opt-in)
+        //
+        // Starts after packageDAO.replaceAll in the scan pass, so the FK constraint
+        // (provenance_evidence.package_id → packages.id) is satisfied. It runs
+        // as its own task so scan results show while session logs are read.
+        startInstallHistoryCollection()
+    }
+
+    private func makeScanners(grantedURLs: [URL]) -> [any PackageScanner] {
+        if let scannerFactory { return scannerFactory(grantedURLs) }
+        let managerEnvironment = PackageManagerEnvironment.current
+        let homeDirectory = UserHome.directory
+        let pythonDiscovery = PythonInterpreterDiscovery(
+            homeDirectory: homeDirectory,
+            environment: managerEnvironment,
+            projectVenvRoots: grantedURLs
+        )
+        return [
+            BrewScanner(),
+            PipScanner(discovery: pythonDiscovery),
+            PipxScanner(),
+            UvToolScanner(
+                homeDirectory: homeDirectory,
+                environment: managerEnvironment
+            ),
+            NpmScanner(),
+            CargoScanner(),
+            GemScanner(),
+            MasScanner(applicationDirectories: grantedApplicationsDirectories(grantedURLs)),
+            AgentSkillScanner(
+                homeDirectory: homeDirectory,
+                environment: managerEnvironment,
+                grantedURLs: grantedURLs
+            ),
+            AgentCliScanner(
+                homeDirectory: homeDirectory,
+                environment: managerEnvironment,
+                grantedURLs: grantedURLs
+            ),
+            EditorExtensionScanner(
+                homeDirectory: homeDirectory,
+                environment: managerEnvironment,
+                grantedURLs: grantedURLs
+            ),
+        ]
+    }
+
+    /// One pass over every scanner, the projects and the AI setup, with the
+    /// folders allowed right now. Publishes and saves nothing once `session`
+    /// is over.
+    private func performScanPass(session: Int) async {
+        let scanStartedAt = Date()
         // The previous scan's install-history pass must not write evidence for
         // an inventory this scan is about to replace.
         await cancelInstallHistoryCollection()
+        await retryInventoryLoadIfNeeded(session: session)
+        guard !Task.isCancelled, session == sessionGeneration else { return }
 
         var accessedURLs: [URL] = []
         for (_, data) in folderAccess.grantedBookmarks() {
@@ -1784,41 +2023,7 @@ final class AppCoordinator {
             for url in accessedURLs { folderAccess.stopAccessing(url) }
         }
 
-        let managerEnvironment = PackageManagerEnvironment.current
-        let homeDirectory = UserHome.directory
-        let pythonDiscovery = PythonInterpreterDiscovery(
-            homeDirectory: homeDirectory,
-            environment: managerEnvironment,
-            projectVenvRoots: accessedURLs
-        )
-        let scanners: [any PackageScanner] = [
-            BrewScanner(),
-            PipScanner(discovery: pythonDiscovery),
-            PipxScanner(),
-            UvToolScanner(
-                homeDirectory: homeDirectory,
-                environment: managerEnvironment
-            ),
-            NpmScanner(),
-            CargoScanner(),
-            GemScanner(),
-            MasScanner(applicationDirectories: grantedApplicationsDirectories(accessedURLs)),
-            AgentSkillScanner(
-                homeDirectory: homeDirectory,
-                environment: managerEnvironment,
-                grantedURLs: accessedURLs
-            ),
-            AgentCliScanner(
-                homeDirectory: homeDirectory,
-                environment: managerEnvironment,
-                grantedURLs: accessedURLs
-            ),
-            EditorExtensionScanner(
-                homeDirectory: homeDirectory,
-                environment: managerEnvironment,
-                grantedURLs: accessedURLs
-            ),
-        ]
+        let scanners = makeScanners(grantedURLs: accessedURLs)
         let scanCoordinator = ScanCoordinator(scanners: scanners)
         let managedManagersByScanner = Dictionary(
             uniqueKeysWithValues: scanners.map { ($0.manager, $0.managedPackageManagers) }
@@ -1833,6 +2038,8 @@ final class AppCoordinator {
         inFlightManagers = []
 
         for await event in await scanCoordinator.scan() {
+            // Leaving the loop also stops the scanners that are still running.
+            guard session == sessionGeneration else { return }
             switch event {
             case let .scannerStarted(manager):
                 inFlightManagers.insert(manager)
@@ -1873,7 +2080,7 @@ final class AppCoordinator {
 
         // AsyncStream termination cancels the producer. Do not publish or
         // persist its incomplete double buffer when this consumer was cancelled.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, session == sessionGeneration else { return }
 
         // Swap in the freshly built results once. This is the only point
         // where `packages` and `scanStatuses` change during a scan.
@@ -1893,9 +2100,8 @@ final class AppCoordinator {
             } catch {
                 storageWarning = "Couldn't save the latest scan to the local cache, so it won't be remembered next launch."
             }
+            guard session == sessionGeneration else { return }
         }
-
-        await captureAutomaticFirstScanSnapshotIfNeeded()
 
         if let dao = scanRunDAO {
             let scanRun = ScanRun(
@@ -1912,6 +2118,8 @@ final class AppCoordinator {
                 storageWarning = "Couldn't save scan history to the local cache."
             }
         }
+        // Another pass follows at once; it looks at projects and AI setup.
+        guard !rescanRequested, session == sessionGeneration else { return }
 
         // MARK: Project workspace discovery (granted project directories)
         //
@@ -1924,27 +2132,32 @@ final class AppCoordinator {
                 let workspaces = try await Task.detached(priority: .utility) {
                     try await scanner.scan()
                 }.value
+                guard session == sessionGeneration else { return }
                 projectWorkspaces = workspaces
             } catch {
+                guard session == sessionGeneration else { return }
                 projectWorkspaces = []
             }
+        } else {
+            projectWorkspaces = []
         }
 
         // MARK: AI setup audit (home folder grant required)
         guard !Task.isCancelled else { return }
         await runAgentConfigAudit(grantedURLs: accessedURLs)
-        // After the audit, so the checkup that gates the review request
-        // reflects this scan's AI setup findings rather than the previous one.
-        if userInitiated {
-            requestReviewIfAppropriate()
-        }
+    }
 
-        // MARK: Provenance collection (gated by user opt-in)
-        //
-        // Starts after packageDAO.replaceAll above, so the FK constraint
-        // (provenance_evidence.package_id → packages.id) is satisfied. It runs
-        // as its own task so scan results show while session logs are read.
-        startInstallHistoryCollection()
+    /// Reads the saved inventory again if that failed at launch. Without it, a
+    /// scan would start from nothing and delete the saved rows, and the install
+    /// history, of every manager it couldn't read this time.
+    private func retryInventoryLoadIfNeeded(session: Int) async {
+        guard inventoryLoadFailed, packages.isEmpty, let dao = packageDAO else { return }
+        let loaded = try? await Task.detached(priority: .utility) {
+            try dao.loadAll()
+        }.value
+        guard session == sessionGeneration, let loaded else { return }
+        inventoryLoadFailed = false
+        packages = loaded
     }
 
     // MARK: - Install history (provenance)
@@ -2069,6 +2282,7 @@ final class AppCoordinator {
     /// off the main actor. Requires a grant covering the home folder; access to
     /// that bookmark is started for the duration, as provenance does.
     private func runAgentConfigAudit(grantedURLs: [URL]) async {
+        let session = sessionGeneration
         let homeDirectory = UserHome.directory
         guard
             let homePath = folderAccess.grantedPath(covering: homeDirectory.path),
@@ -2100,7 +2314,7 @@ final class AppCoordinator {
                 homeDirectory: homeDirectory
             )
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, session == sessionGeneration else { return }
         agentConfigAudit = audit
         agentConfigAuditedAt = Date()
     }

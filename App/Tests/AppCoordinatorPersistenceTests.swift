@@ -575,7 +575,7 @@ struct AppCoordinatorPersistenceTests {
         #expect(coordinator.contains("cache: fileCache"))
         // rescan(manager:) restarts the collection it cancelled.
         let rescan = try #require(coordinator.range(of: "func rescan(manager: PackageManager) async {"))
-        #expect(coordinator[rescan.upperBound...].prefix(700).contains("defer { startInstallHistoryCollection() }"))
+        #expect(coordinator[rescan.upperBound...].prefix(1_000).contains("if session == sessionGeneration { startInstallHistoryCollection() }"))
         // Turning history off, revoking, demo mode and Clear History close the
         // cache-write gate synchronously before anything else.
         #expect(coordinator.contains("if !provenanceCollection { stopInstallHistoryCollection() }"))
@@ -787,9 +787,13 @@ struct AppCoordinatorPersistenceTests {
         )
         let scanStart = try #require(source.range(of: "    func scan(userInitiated: Bool = false) async {"))
         let scanBody = source[scanStart.upperBound...]
-        let audit = try #require(scanBody.range(of: "await runAgentConfigAudit(grantedURLs: accessedURLs)"))
+        // The audit is part of the scan pass; the request follows the pass.
+        let pass = try #require(scanBody.range(of: "await performScanPass(session: session)"))
         let review = try #require(scanBody.range(of: "if userInitiated {\n            requestReviewIfAppropriate()"))
-        #expect(audit.upperBound <= review.lowerBound)
+        #expect(pass.upperBound <= review.lowerBound)
+        let passStart = try #require(source.range(of: "    private func performScanPass(session: Int) async {"))
+        let passBody = source[passStart.upperBound...]
+        #expect(passBody.contains("await runAgentConfigAudit(grantedURLs: accessedURLs)"))
     }
 
     @Test("Rating prompt never follows the automatic launch scan")
