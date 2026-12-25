@@ -24,6 +24,7 @@ public enum Baseline {
     /// at any location, except for agent skills and editor extensions, where
     /// the folder says which agent or editor it belongs to.
     public static func changes(from baseline: SnapshotPayload, to livePackages: [Package]) -> SnapshotChangeSet {
+        let baseline = baseline.addingExtensionPublishers(from: livePackages)
         let exact = snapshotChanges(from: baselineSnapshot(baseline), to: livePackages)
 
         let liveNames = Set(livePackages.map { NameKey(manager: $0.manager, package: $0) })
@@ -83,7 +84,9 @@ public enum Baseline {
         var indexByKey: [NameKey: Int] = [:]
         for entry in missing {
             let location = Location(manager: entry.manager, qualifier: entry.package.qualifier)
+            // Without its folder a pnpm or Bun package would be put back with npm.
             guard [.pip, .npm, .gem].contains(entry.manager),
+                  ManagerBinaryResolver.otherNodeManager(forQualifier: entry.package.qualifier) == nil,
                   entry.package.qualifier != nil,
                   !liveLocations.contains(location)
             else {
@@ -141,21 +144,21 @@ public enum Baseline {
             self.gemVersion = manager == .gem ? version : nil
             switch manager {
             case .agentSkill, .editorExtension:
-                self.owner = qualifier.map(Self.withoutAccountName)
+                self.owner = qualifier.map(Baseline.withoutAccountName)
             default:
                 self.owner = nil
             }
         }
+    }
 
-        /// `/Users/anna/.claude/skills` and `/Users/ben/.claude/skills` are the
-        /// same place for two people.
-        private static func withoutAccountName(_ path: String) -> String {
-            let parts = path.split(separator: "/", omittingEmptySubsequences: true)
-            guard path.hasPrefix("/"), parts.count > 1, parts[0] == "Users" || parts[0] == "home" else {
-                return path
-            }
-            return "~/" + parts.dropFirst(2).joined(separator: "/")
+    /// `/Users/anna/.claude/skills` and `/Users/ben/.claude/skills` are the
+    /// same place for two people.
+    static func withoutAccountName(_ path: String) -> String {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard path.hasPrefix("/"), parts.count > 1, parts[0] == "Users" || parts[0] == "home" else {
+            return path
         }
+        return "~/" + parts.dropFirst(2).joined(separator: "/")
     }
 
     /// Builds a baseline `Snapshot` from an imported payload.

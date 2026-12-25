@@ -174,6 +174,9 @@ public enum Migrations {
     /// whole command line around it, which could hold passwords. Also drops
     /// stored credits for commands that ran after the package was already there,
     /// and clears the per-file cache so logs are read again with today's rules.
+    ///
+    /// Saved snapshots keep everything except sign-ins inside addresses, which
+    /// 1.6.1 stored for Cargo packages from private Git servers and registries.
     /// Touches no other table.
     private static func v7KeepOnlyInstallCommands(_ db: GRDB.Database) throws {
         let rows = try Row.fetchAll(db, sql: """
@@ -209,6 +212,41 @@ public enum Migrations {
             )
         }
         try db.execute(sql: "DELETE FROM provenance_file_cache")
+        try removeSignInsFromSnapshots(db)
+    }
+
+    /// Works on the raw JSON, so package managers and fields this version doesn't
+    /// know are kept. Rows without a sign-in, and rows that aren't readable, stay
+    /// exactly as they are.
+    private static func removeSignInsFromSnapshots(_ db: GRDB.Database) throws {
+        // One at a time: a payload can hold thousands of packages.
+        let rowIDs = try Int64.fetchAll(db, sql: """
+            SELECT rowid FROM snapshots WHERE typeof(payload) = 'text' AND instr(payload, '@') > 0
+            """)
+        for rowID in rowIDs {
+            guard let payload = try String.fetchOne(
+                      db, sql: "SELECT payload FROM snapshots WHERE rowid = ?", arguments: [rowID]
+                  ),
+                  let managers = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any]
+            else { continue }
+            var changed = false
+            let cleaned = managers.mapValues { value -> Any in
+                guard let packages = value as? [Any] else { return value }
+                return packages.map { entry -> Any in
+                    guard var package = entry as? [String: Any],
+                          let address = package["qualifier"] as? String else { return entry }
+                    let withoutSignIn = ExportText.withoutCredentials(address)
+                    guard withoutSignIn != address else { return entry }
+                    changed = true
+                    package["qualifier"] = withoutSignIn
+                    return package
+                }
+            }
+            guard changed,
+                  let data = try? JSONSerialization.data(withJSONObject: cleaned),
+                  let text = String(data: data, encoding: .utf8) else { continue }
+            try db.execute(sql: "UPDATE snapshots SET payload = ? WHERE rowid = ?", arguments: [text, rowID])
+        }
     }
 
     private static func blankingCommands(_ value: Any) -> Any {

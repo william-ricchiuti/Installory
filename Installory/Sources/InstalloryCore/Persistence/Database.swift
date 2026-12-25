@@ -116,7 +116,16 @@ public final class Database: Sendable {
         try? source.close()
         try pool.write { db in
             for state in states { try state.insert(db, onConflict: .ignore) }
-            for snapshot in snapshots { try snapshot.insert(db, onConflict: .ignore) }
+            for snapshot in snapshots {
+                // The clean-up of older databases has already run on the new one.
+                try Snapshot(
+                    id: snapshot.id,
+                    createdAt: snapshot.createdAt,
+                    reason: snapshot.reason,
+                    note: snapshot.note,
+                    payload: snapshot.payload.mappingQualifiers(ExportText.withoutCredentials)
+                ).insert(db, onConflict: .ignore)
+            }
         }
     }
 

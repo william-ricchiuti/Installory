@@ -92,9 +92,10 @@ public func snapshotChanges(
     to livePackages: [Package],
     scope: SnapshotScope? = nil
 ) -> SnapshotChangeSet {
+    let payload = snapshot.payload.addingExtensionPublishers(from: livePackages)
     var snapshotByIdentity: [SnapshotIdentity: SnapshotPackage] = [:]
     var snapshotManagerByIdentity: [SnapshotIdentity: PackageManager] = [:]
-    for (manager, packages) in snapshot.payload.managers {
+    for (manager, packages) in payload.managers {
         for pkg in packages {
             let identity = SnapshotIdentity(
                 manager: manager,
@@ -227,7 +228,7 @@ public func snapshotDiff(snapshot: Snapshot, livePackages: [Package]) -> [Missin
     })
 
     var missing: [MissingPackage] = []
-    for (manager, packages) in snapshot.payload.managers {
+    for (manager, packages) in snapshot.payload.addingExtensionPublishers(from: livePackages).managers {
         for pkg in packages {
             let identity = SnapshotIdentity(
                 manager: manager,
@@ -276,6 +277,74 @@ private struct SnapshotIdentity: Hashable {
         default: name
         }
         self.versionDiscriminator = manager == .gem ? version : nil
+    }
+}
+
+extension SnapshotPayload {
+    /// Gives editor extensions recorded without their publisher the full name
+    /// they are listed under now.
+    ///
+    /// Up to 1.6.1 an extension was recorded as `python`; since then it is
+    /// `ms-python.python`. Compared as they are, each one would look both removed
+    /// and added. A recorded name is paired with a live extension in the same
+    /// editor, and each live one is used once, so extensions of the same name from
+    /// two publishers stay two. The one with the recorded version goes first.
+    func addingExtensionPublishers(from livePackages: [Package]) -> SnapshotPayload {
+        guard let recorded = managers[.editorExtension],
+              recorded.contains(where: { !$0.name.contains(".") }) else { return self }
+
+        struct Key: Hashable {
+            let editor: String?
+            let name: String
+
+            init(_ qualifier: String?, _ name: some StringProtocol) {
+                editor = qualifier.map(Baseline.withoutAccountName)
+                self.name = name.lowercased()
+            }
+        }
+        let alreadyFull = Set(recorded.map { Key($0.qualifier, $0.name) })
+        var candidates: [Key: [Package]] = [:]
+        var liveWithoutPublisher: Set<Key> = []
+        for live in livePackages where live.manager == .editorExtension {
+            guard let dot = live.name.firstIndex(of: ".") else {
+                liveWithoutPublisher.insert(Key(live.qualifier, live.name))
+                continue
+            }
+            guard !alreadyFull.contains(Key(live.qualifier, live.name)) else { continue }
+            candidates[Key(live.qualifier, live.name[live.name.index(after: dot)...]), default: []].append(live)
+        }
+
+        let withoutPublisher = Dictionary(grouping: recorded.indices.filter { !recorded[$0].name.contains(".") }) {
+            Key(recorded[$0].qualifier, recorded[$0].name)
+        }
+        var fullNames: [Int: String] = [:]
+        for (key, indices) in withoutPublisher where !liveWithoutPublisher.contains(key) {
+            var unused = (candidates[key] ?? []).sorted { $0.name < $1.name }
+            var unpaired: [Int] = []
+            for index in indices {
+                if let match = unused.firstIndex(where: { $0.version == recorded[index].version }) {
+                    fullNames[index] = unused.remove(at: match).name
+                } else {
+                    unpaired.append(index)
+                }
+            }
+            unpaired.sort {
+                recorded[$0].version.compare(recorded[$1].version, options: .numeric) == .orderedDescending
+            }
+            for (index, live) in zip(unpaired, unused) { fullNames[index] = live.name }
+        }
+
+        var updated = managers
+        updated[.editorExtension] = recorded.enumerated().map { index, package in
+            guard let name = fullNames[index] else { return package }
+            return SnapshotPackage(
+                name: name,
+                version: package.version,
+                qualifier: package.qualifier,
+                isExplicit: package.isExplicit
+            )
+        }
+        return SnapshotPayload(managers: updated)
     }
 }
 

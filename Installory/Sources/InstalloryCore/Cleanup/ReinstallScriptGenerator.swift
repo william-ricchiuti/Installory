@@ -326,8 +326,10 @@ public struct ReinstallScriptGenerator: Sendable {
             )
 
         case .cargo:
-            guard let source = CargoRestoreSource(recordedSource: mp.package.qualifier) else {
-                let recordedSource = mp.package.qualifier
+            // Older lists can still hold the sign-in from a private address.
+            let address = mp.package.qualifier.map(ExportText.withoutCredentials)
+            guard let source = CargoRestoreSource(recordedSource: address) else {
+                let recordedSource = address
                     .map(shellCommentText) ?? "no recorded source"
                 appendManual(
                     "# Manual review required: cannot faithfully restore Cargo package "
