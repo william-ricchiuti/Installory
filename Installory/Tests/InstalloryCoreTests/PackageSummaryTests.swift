@@ -136,7 +136,7 @@ struct PackageSummaryTests {
         }
         let packages = try await EditorExtensionScanner(extensionRoots: [root], directoryAccess: provider).scan()
         let byName = Dictionary(uniqueKeysWithValues: packages.map { ($0.name, $0) })
-        #expect(byName["prettier-vscode"]?.summary == "Code formatter using prettier")
+        #expect(byName["esbenp.prettier-vscode"]?.summary == "Code formatter using prettier")
         #expect(byName["only-name"]?.summary == "Only Name")
     }
 

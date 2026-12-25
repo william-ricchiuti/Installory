@@ -112,6 +112,72 @@ struct ScannerRealFoldersTests {
         return result
     }
 
+    // MARK: - Editor extensions
+
+    @Test("extensions of two publishers with the same name stay apart")
+    func extensionPublishers() async throws {
+        let home = try TemporaryHome()
+        let root = ".vscode/extensions"
+        try home.addExtension(root, publisher: "acme", name: "python", version: "1.0.0")
+        try home.addExtension(root, publisher: "ms-python", name: "python", version: "2026.2.0", suffix: "-darwin-arm64")
+        try home.addExtension(root, publisher: "golang", name: "go", version: "0.50.0")
+        let packages = try await EditorExtensionScanner(homeDirectory: home.url).scan()
+
+        #expect(Set(packages.map(\.name)) == ["acme.python", "ms-python.python", "golang.go"])
+        #expect(Set(packages.map(\.id)).count == 3)
+        // The id of an extension with an unshared name hasn't changed, so notes survive.
+        let go = try #require(packages.first { $0.name == "golang.go" })
+        #expect(go.id == "editorExtension:\(home.url.appendingPathComponent(root).path):go")
+
+        let script = ScriptGenerator().generate(packages: [go])
+        #expect(String(describing: script).contains("golang.go"))
+    }
+
+    @Test("an extension folder the editor has replaced is not listed")
+    func obsoleteExtensions() async throws {
+        let home = try TemporaryHome()
+        let root = ".vscode/extensions"
+        try home.addExtension(root, publisher: "ms-python", name: "python", version: "2026.2.0")
+        try home.addExtension(root, publisher: "ms-python", name: "python", version: "2026.10.0")
+        try home.addExtension(root, publisher: "old", name: "gone", version: "1.0.0")
+        try home.write("\(root)/.obsolete", #"{"old.gone-1.0.0":true,"ms-python.python-2026.10.0":false}"#)
+        let packages = try await EditorExtensionScanner(homeDirectory: home.url).scan()
+        #expect(packages.map(\.name) == ["ms-python.python"])
+        #expect(packages.map(\.version) == ["2026.10.0"])
+    }
+
+    @Test("a large extension manifest is still read, and folder names give a version")
+    func extensionVersions() async throws {
+        let home = try TemporaryHome()
+        let filler = String(repeating: "a", count: 1_200_000)
+        try home.write(
+            ".vscode/extensions/eamodio.gitlens-17.0.0/package.json",
+            #"{"name":"gitlens","publisher":"eamodio","version":"17.0.0","filler":"\#(filler)"}"#
+        )
+        #expect(try await EditorExtensionScanner(homeDirectory: home.url).scan().first?.version == "17.0.0")
+        #expect(ExtensionIdentity.fromDirectoryName("ms-python.python-2026.2.0-darwin-arm64")
+            == ExtensionIdentity(name: "ms-python.python", version: "2026.2.0"))
+        #expect(ExtensionIdentity.fromDirectoryName("a.base16-tools-1.0.0-beta.1")
+            == ExtensionIdentity(name: "a.base16-tools", version: "1.0.0"))
+    }
+
+    // MARK: - Linked and refused folders
+
+    @Test("one refused folder doesn't hide the others")
+    func partlyRefused() async throws {
+        let home = try TemporaryHome()
+        try home.addExtension(".vscode/extensions", publisher: "golang", name: "go", version: "0.50.0")
+        try home.addExtension(".cursor/extensions", publisher: "a", name: "b", version: "1.0.0")
+        let access = RefusingProvider(refused: [home.url.appendingPathComponent(".cursor/extensions")])
+        let scanner = EditorExtensionScanner(homeDirectory: home.url, directoryAccess: access)
+        #expect(try await scanner.scan().map(\.name) == ["golang.go"])
+
+        let all = RefusingProvider(refused: [home.url])
+        await #expect(throws: (any Error).self) {
+            try await EditorExtensionScanner(homeDirectory: home.url, directoryAccess: all).scan()
+        }
+    }
+
     // MARK: - Projects
 
     private func projects(_ home: TemporaryHome, granting root: URL? = nil) async throws -> [ProjectWorkspace] {

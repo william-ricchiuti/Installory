@@ -15,17 +15,7 @@ struct EditorExtensionDiscovery {
             candidates.append(homeDirectory.appendingPathComponent(relative, isDirectory: true))
         }
 
-        var seen: Set<String> = []
-        var roots: [URL] = []
-        for candidate in candidates {
-            let standardized = candidate.standardizedFileURL
-            guard seen.insert(standardized.path).inserted else { continue }
-            guard directoryAccess.fileExists(at: standardized),
-                  let metadata = try? directoryAccess.metadata(at: standardized),
-                  metadata.kind == .directory else { continue }
-            roots.append(standardized)
-        }
-        return roots.sorted { $0.path < $1.path }
+        return LinkedFolders.existing(candidates, directoryAccess: directoryAccess)
     }
 }
 
@@ -34,9 +24,13 @@ struct EditorExtensionDiscovery {
 ///
 /// The scanner is filesystem-only and never launches an editor CLI. Every
 /// extension becomes a `.editorExtension` package row whose qualifier is the
-/// owning extensions root. Extension identity and version come from each
-/// extension's `package.json` when readable, falling back to the directory
-/// name and an embedded version suffix.
+/// owning extensions root. The name is the full `publisher.name` that editors
+/// use to install and uninstall. It and the version come from each extension's
+/// `package.json` when readable, falling back to the directory name.
+///
+/// Editors leave the old folder behind after an update or an uninstall and
+/// delete it on a later start, noting it in `.obsolete`. Those folders are not
+/// listed. If two copies of one extension remain, only the newest is.
 public struct EditorExtensionScanner: PackageScanner, Sendable {
     public struct Limits: Sendable, Equatable {
         public let maximumExtensionRoots: Int
@@ -46,7 +40,7 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
         public init(
             maximumExtensionRoots: Int = 16,
             maximumExtensionsPerRoot: Int = 20_000,
-            maximumPackageJSONBytes: Int = 512 * 1_024
+            maximumPackageJSONBytes: Int = 4 * 1_024 * 1_024
         ) {
             self.maximumExtensionRoots = maximumExtensionRoots
             self.maximumExtensionsPerRoot = maximumExtensionsPerRoot
@@ -63,6 +57,7 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
     private let limits: Limits
     private let directorySizeLimits: DirectorySizeLimits
     private let now: @Sendable () -> Date
+    private let denials = PermissionDenialRecorder()
 
     /// Discovers and uses every existing editor extensions root under the
     /// user's home directory.
@@ -124,9 +119,7 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
         }
         for root in extensionRoots {
             guard !Task.isCancelled else { return false }
-            guard directoryAccess.fileExists(at: root),
-                  let metadata = try? directoryAccess.metadata(at: root),
-                  metadata.kind == .directory else {
+            guard !LinkedFolders.existing([root], directoryAccess: directoryAccess).isEmpty else {
                 continue
             }
             return !Task.isCancelled
@@ -144,75 +137,132 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
             throw EditorExtensionScannerError.tooManyExtensionRoots(extensionRoots.count)
         }
 
+        denials.reset()
         let observationDate = now()
         var sizer = BoundedDirectorySizer(
             directoryAccess: directoryAccess,
             limits: directorySizeLimits
         )
         var packages: [Package] = []
-        var seenExtensionPaths: Set<String> = []
-
         for (rootIndex, root) in extensionRoots.enumerated() {
             try await checkpoint(rootIndex)
-            let rootChildren = try directoryAccess.contentsOfDirectory(at: root)
+            let rootChildren = try LinkedFolders.contents(
+                of: root,
+                recordingDenialsIn: denials,
+                directoryAccess: directoryAccess
+            )
             try Task.checkCancellation()
             guard rootChildren.count <= limits.maximumExtensionsPerRoot else {
                 throw EditorExtensionScannerError.tooManyExtensionsPerRoot(root)
             }
 
+            let obsolete = obsoleteFolderNames(in: root)
+            var found: [FoundExtension] = []
             for (index, child) in rootChildren
                 .sorted(by: { $0.standardizedFileURL.path < $1.standardizedFileURL.path })
                 .enumerated() {
                 try await checkpoint(index)
                 let candidate = child.standardizedFileURL
-                guard Self.isDirectChild(candidate, of: root) else {
-                    throw EditorExtensionScannerError.unsafePath(candidate)
-                }
                 let name = candidate.lastPathComponent
                 // Skip hidden entries (e.g. .obsolete, .install files).
-                guard !name.hasPrefix(".") else { continue }
+                guard !name.hasPrefix("."), !obsolete.contains(name) else { continue }
 
-                let metadata = try directoryAccess.metadata(at: candidate)
-                try Task.checkCancellation()
-                switch metadata.kind {
-                case .regularFile, .other, .symbolicLink:
+                let metadata: FileSystemItemMetadata
+                do {
+                    metadata = try directoryAccess.metadata(at: candidate)
+                } catch {
+                    // One entry that vanished or can't be read doesn't hide the rest.
+                    if ScanCoordinator.isPermissionDenied(error) { denials.recordDenial() }
                     continue
-                case .directory:
-                    let extensionDirectory = try realDirectory(
-                        at: candidate,
-                        containedIn: root,
-                        directChildOf: root
-                    )
-                    guard seenExtensionPaths.insert(extensionDirectory.path).inserted else {
-                        throw EditorExtensionScannerError.unsafePath(extensionDirectory)
-                    }
-                    packages.append(
-                        try await extensionPackage(
-                            for: extensionDirectory,
-                            in: root,
-                            observationDate: observationDate,
-                            sizer: &sizer
-                        )
-                    )
                 }
+                try Task.checkCancellation()
+                guard metadata.kind == .directory, isRealChild(candidate, of: root) else { continue }
+                found.append(try readExtension(at: candidate, in: root))
+            }
+
+            let installed = Self.newestCopies(of: found)
+            let ids = Self.identifiers(for: installed.map(\.identity))
+            for (index, item) in installed.enumerated() {
+                try await checkpoint(index)
+                let measuredSize = try await sizer.measure(
+                    [.tree(item.directory)],
+                    constrainedTo: root
+                ).sizeBytes
+                packages.append(Package(
+                    id: id(root: root, name: ids[index]),
+                    manager: .editorExtension,
+                    qualifier: root.path,
+                    name: item.identity.fullName,
+                    version: item.identity.version,
+                    installPath: item.directory,
+                    installedAt: directoryAccess.modificationDate(at: item.directory),
+                    installedAtConfidence: .medium,
+                    sizeBytes: measuredSize,
+                    isExplicit: true,
+                    isReadOnly: false,
+                    dependencies: [],
+                    artifactPaths: nil,
+                    lastSeen: observationDate,
+                    summary: item.summary
+                ))
             }
         }
 
         try Task.checkCancellation()
+        try denials.throwIfNothingFoundBecauseDenied(foundNothing: packages.isEmpty)
         return packages
     }
 
-    /// Builds a row for a single extension directory.
+    private struct FoundExtension {
+        let directory: URL
+        let identity: ExtensionIdentity
+        let summary: String?
+    }
+
+    /// Folder names the editor has marked for deletion in `.obsolete`, a JSON
+    /// object such as `{"ms-python.python-2026.1.0": true}`.
+    private func obsoleteFolderNames(in root: URL) -> Set<String> {
+        guard let data = try? boundedRegularFile(
+                  at: root.appendingPathComponent(".obsolete"),
+                  maximumBytes: limits.maximumPackageJSONBytes,
+                  containedIn: root
+              ),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [] }
+        return Set(object.filter { ($0.value as? Bool) == true }.keys)
+    }
+
+    /// Keeps the newest copy of each extension, in the order they were found.
+    private static func newestCopies(of found: [FoundExtension]) -> [FoundExtension] {
+        var newest: [String: Int] = [:]
+        for (index, item) in found.enumerated() {
+            let key = item.identity.fullName.lowercased()
+            if let current = newest[key],
+               found[current].identity.version
+                   .compare(item.identity.version, options: .numeric) != .orderedAscending {
+                continue
+            }
+            newest[key] = index
+        }
+        return newest.values.sorted().map { found[$0] }
+    }
+
+    /// The last part of each row's id.
+    ///
+    /// This is the name without the publisher, as it has always been, because
+    /// notes, pins and history are stored under it. Only when two publishers
+    /// have an extension of the same name does each get its full name instead.
+    private static func identifiers(for identities: [ExtensionIdentity]) -> [String] {
+        let uses = Dictionary(grouping: identities) { $0.name.lowercased() }.mapValues(\.count)
+        return identities.map { uses[$0.name.lowercased()] == 1 ? $0.name : $0.fullName }
+    }
+
+    /// Reads a single extension directory.
     ///
     /// Identity and version come from the extension's `package.json` when it is
-    /// readable. Otherwise the directory name is used, stripping a trailing
-    /// version suffix like `-1.2.3` when present.
-    private func extensionPackage(
-        for extensionDirectory: URL,
-        in root: URL,
-        observationDate: Date,
-        sizer: inout BoundedDirectorySizer
-    ) async throws -> Package {
+    /// readable. Otherwise the directory name is used, split at a trailing
+    /// version like `-1.2.3` when present.
+    private func readExtension(at extensionDirectory: URL, in root: URL) throws -> FoundExtension {
         try Task.checkCancellation()
         let packageJSONURL = extensionDirectory.appendingPathComponent("package.json")
         let metadata = try? boundedRegularFile(
@@ -246,29 +296,9 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
             try Task.checkCancellation()
         }
 
-        let measuredSize = try await sizer.measure(
-            [.tree(extensionDirectory)],
-            constrainedTo: root
-        ).sizeBytes
-
-        let directoryName = extensionDirectory.lastPathComponent
-        let identity = parsed ?? ExtensionIdentity.fromDirectoryName(directoryName)
-
-        return Package(
-            id: id(root: root, name: identity.name),
-            manager: .editorExtension,
-            qualifier: root.path,
-            name: identity.name,
-            version: identity.version,
-            installPath: extensionDirectory,
-            installedAt: directoryAccess.modificationDate(at: extensionDirectory),
-            installedAtConfidence: .medium,
-            sizeBytes: measuredSize,
-            isExplicit: true,
-            isReadOnly: false,
-            dependencies: [],
-            artifactPaths: nil,
-            lastSeen: observationDate,
+        return FoundExtension(
+            directory: extensionDirectory,
+            identity: parsed ?? ExtensionIdentity.fromDirectoryName(extensionDirectory.lastPathComponent),
             summary: parsed?.summary(localizedStrings: localizedStrings)
         )
     }
@@ -287,7 +317,7 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
         let resolved = directoryAccess
             .resolvingSymlinks(at: standardized)
             .standardizedFileURL
-        guard Self.isContained(resolved, in: root) else {
+        guard Self.isContained(resolved, in: directoryAccess.resolvingSymlinks(at: root)) else {
             throw EditorExtensionScannerError.unsafePath(standardized)
         }
 
@@ -319,31 +349,13 @@ public struct EditorExtensionScanner: PackageScanner, Sendable {
         return data
     }
 
-    private func realDirectory(
-        at url: URL,
-        containedIn root: URL,
-        directChildOf expectedParent: URL
-    ) throws -> URL {
-        try Task.checkCancellation()
-        let standardized = url.standardizedFileURL
-        guard Self.isDirectChild(standardized, of: expectedParent.standardizedFileURL) else {
-            throw EditorExtensionScannerError.unsafePath(standardized)
-        }
-
-        let metadata = try directoryAccess.metadata(at: standardized)
-        guard metadata.kind == .directory else {
-            throw EditorExtensionScannerError.unsafePath(standardized)
-        }
-        let resolved = directoryAccess
-            .resolvingSymlinks(at: standardized)
-            .standardizedFileURL
-        guard Self.isContained(resolved, in: root) else {
-            throw EditorExtensionScannerError.unsafePath(standardized)
-        }
-        if !Self.isDirectChild(resolved, of: expectedParent.standardizedFileURL) {
-            throw EditorExtensionScannerError.unsafePath(standardized)
-        }
-        return resolved
+    /// True when `url` really sits directly inside `root`, once any links in
+    /// the path to `root` itself are followed.
+    private func isRealChild(_ url: URL, of root: URL) -> Bool {
+        Self.isDirectChild(
+            directoryAccess.resolvingSymlinks(at: url),
+            of: directoryAccess.resolvingSymlinks(at: root)
+        )
     }
 
     private func checkpoint(_ index: Int) async throws {
@@ -374,7 +386,7 @@ enum EditorExtensionScannerError: Swift.Error, Equatable, Sendable {
     case tooManyExtensionsPerRoot(URL)
 }
 
-/// The identity of an editor extension: its `name` (publisher.name) and version.
+/// The identity of an editor extension: its name, publisher and version.
 struct ExtensionIdentity: Sendable, Equatable {
     let name: String
     let version: String
@@ -384,6 +396,13 @@ struct ExtensionIdentity: Sendable, Equatable {
     var description: String? = nil
     /// `package.json` `publisher`.
     var publisher: String? = nil
+
+    /// `publisher.name`, the form editors need to install or uninstall it.
+    /// A name taken from the folder already includes the publisher.
+    var fullName: String {
+        guard let publisher, !publisher.isEmpty else { return name }
+        return "\(publisher).\(name)"
+    }
 
     /// True when `displayName` or `description` is a `%key%` placeholder.
     var needsLocalization: Bool {
@@ -427,19 +446,25 @@ struct ExtensionIdentity: Sendable, Equatable {
         return localized
     }
 
-    /// Falls back to the directory name, stripping a trailing `-version` suffix
-    /// like `-1.2.3` or `-1.2.3-beta` when present.
+    /// Splits a folder name such as `ms-python.python-2026.2.0-darwin-arm64`
+    /// into the extension's full name and version, dropping the platform.
     static func fromDirectoryName(_ directoryName: String) -> ExtensionIdentity {
-        let stripped = Self.stripVersionSuffix(from: directoryName)
-        return ExtensionIdentity(name: stripped, version: "")
-    }
-
-    private static func stripVersionSuffix(from name: String) -> String {
-        guard let dash = name.lastIndex(of: "-") else { return name }
-        let suffix = name[name.index(after: dash)...]
-        // A version suffix starts with a digit; keep publisher.name otherwise.
-        guard let first = suffix.first, first.isNumber else { return name }
-        return String(name[..<dash])
+        let parts = directoryName.split(separator: "-", omittingEmptySubsequences: false)
+        let isVersion: (Substring) -> Bool = { part in
+            let numbers = part.split(separator: ".", omittingEmptySubsequences: false)
+            return numbers.count >= 3 && numbers.prefix(2).allSatisfy { Int($0) != nil }
+        }
+        if let index = parts.indices.dropFirst().last(where: { isVersion(parts[$0]) }) {
+            return ExtensionIdentity(
+                name: parts[..<index].joined(separator: "-"),
+                version: String(parts[index])
+            )
+        }
+        // A trailing number that isn't a full version is still not part of the name.
+        if parts.count > 1, parts.last?.first?.isNumber == true {
+            return ExtensionIdentity(name: parts.dropLast().joined(separator: "-"), version: "")
+        }
+        return ExtensionIdentity(name: directoryName, version: "")
     }
 }
 
