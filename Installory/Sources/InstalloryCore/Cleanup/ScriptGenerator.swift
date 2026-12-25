@@ -392,8 +392,7 @@ public struct ScriptGenerator: Sendable {
             out.append("# WARNING: agent skills have no package-manager backup. Removing")
             out.append("# this skill deletes its files permanently.")
             out.append(bar)
-            let target = pkg.installPath?.path ?? pkg.artifactPaths?.first ?? pkg.name
-            out.append("# rm -rf \(shellCommentText(target))")
+            out.append("# \(Self.skillDeleteCommand(for: pkg))")
             return
         }
 
@@ -430,6 +429,14 @@ public struct ScriptGenerator: Sendable {
             .appendingPathComponent(pkg.name)
             .standardizedFileURL
             .path
+    }
+
+    /// The command that would delete a skill folder. Always shown as a comment. The path
+    /// is quoted, because someone who uncomments the line for a folder called `pdf tools`
+    /// would otherwise delete `pdf`.
+    private static func skillDeleteCommand(for pkg: Package) -> String {
+        let target = pkg.installPath?.path ?? pkg.artifactPaths?.first ?? agentSkillLinkPath(for: pkg)
+        return shellCommentText("rm -rf \(shellArgument(target))")
     }
 
     /// The reversible `mv` command used in trash mode, or nil for packages that have
@@ -542,8 +549,7 @@ public struct ScriptGenerator: Sendable {
             }
             // Real directory or resolvable symlink: destructive, no package-manager
             // backup. Emitted as a comment so it never runs without explicit review.
-            let target = pkg.installPath?.path ?? pkg.artifactPaths?.first ?? pkg.name
-            return "# rm -rf \(shellCommentText(target))  # no package-manager backup"
+            return "# \(Self.skillDeleteCommand(for: pkg))  # no package-manager backup"
         case .agentCli:
             // Agent CLIs are typically installed by an external installer (brew, npm,
             // pkg) that this row does not track. Emit a review comment, never a command.

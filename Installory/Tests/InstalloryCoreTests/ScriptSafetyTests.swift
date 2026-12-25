@@ -93,6 +93,18 @@ struct ScriptSafetyTests {
         #expect(!hostile.isRemovalScriptEligible(strategy: .uninstall))
     }
 
+    // MARK: - Commented-out delete lines are safe to uncomment
+
+    @Test("the commented delete line for a skill quotes its path")
+    func skillDeleteCommentIsQuoted() {
+        let skill = package(.agentSkill, "pdf tools", qualifier: "/Users/x/.claude/skills", installPath: "/Users/x/.claude/skills/pdf tools")
+        let noManifest = package(.agentSkill, "pdf", qualifier: "/Users/x/.claude/skills")
+        let script = ScriptGenerator().generate(packages: [skill, noManifest]).scriptText
+        #expect(lines(script).contains("# rm -rf '/Users/x/.claude/skills/pdf tools'"))
+        #expect(lines(script).contains("# rm -rf /Users/x/.claude/skills/pdf"))
+        #expect(ScriptGenerator().removalCommand(for: skill)?.hasPrefix("# rm -rf '/Users/x/.claude/skills/pdf tools'") == true)
+    }
+
     // MARK: - npm aliases
 
     @Test("an npm package installed under another name is removed by that name")
