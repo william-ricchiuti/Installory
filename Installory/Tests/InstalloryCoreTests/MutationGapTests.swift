@@ -108,7 +108,7 @@ struct MutationGapShellTests {
 
     static let hostile = [
         "plain", "", " ", "a b", "it's", "\"q\"", "$X", "$(echo HIT)", "`echo HIT`", "a\\b", "\\$X", "a;echo HIT",
-        "a|b&c", "<x>", "~", "~root", "#c", "!x", "*", "a?b", "a[X]b", "{a,b}", "a\necho HIT", "a\nid", "(x)", "\t", "é→",
+        "=ls", "a|b&c", "<x>", "~", "~root", "#c", "!x", "*", "a?b", "a[X]b", "{a,b}", "a\necho HIT", "a\nid", "(x)", "\t", "é→",
     ]
 
     @Test("shellArgument passes each value through bash and zsh unchanged", arguments: hostile, ["/bin/bash", "/bin/zsh"])
@@ -144,13 +144,13 @@ struct MutationGapShellTests {
         defer { try? FileManager.default.removeItem(at: bin) }
         for tool in ["brew", "cargo"] {
             let file = bin.appendingPathComponent(tool)
-            try "#!/bin/bash\necho \"RAN \(tool) $*\"\n[ \"$2\" != aaa ]\n".write(to: file, atomically: true, encoding: .utf8)
+            try "#!/bin/bash\necho \"RAN \(tool) $*\"\ncase \" $* \" in *\" aaa \"*) exit 1;; esac\n".write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         }
         let script = ScriptGenerator().generate(packages: [pkg(.brew, "aaa"), pkg(.brew, "bbb"), pkg(.cargo, "ccc")]).scriptText
         let (status, output) = try run("/bin/bash", script, ["PATH": bin.path + ":/usr/bin:/bin"])
         #expect(status == 1)
-        #expect(output.contains("RAN brew uninstall bbb"))
+        #expect(output.contains("RAN brew uninstall --formula bbb"))
         #expect(output.contains("RAN cargo uninstall ccc"))
         #expect(output.contains("These steps failed:\n  Homebrew Formulae: aaa\n"))
         #expect(!output.contains("Done."))
@@ -177,7 +177,7 @@ struct MutationGapScriptTests {
     @Test("commands are exactly these, with no extra flags")
     func exactCommands() {
         let g = ScriptGenerator()
-        #expect(g.removalCommand(for: pkg(.brew, "jq")) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall jq")
+        #expect(g.removalCommand(for: pkg(.brew, "jq")) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --formula jq")
         #expect(g.removalCommand(for: pkg(.brewCask, "iina")) == "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --cask iina")
         #expect(g.removalCommand(for: pkg(.cargo, "bat")) == "cargo uninstall bat")
     }

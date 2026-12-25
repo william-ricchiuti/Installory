@@ -4,7 +4,8 @@ import Foundation
 func shellArgument(_ s: String) -> String {
     guard !s.isEmpty else { return "''" }
     let safeScalars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-")
-    if s.unicodeScalars.allSatisfy({ safeScalars.contains($0) }) {
+    // zsh reads a leading `=` as "the full path of this command".
+    if !s.hasPrefix("="), s.unicodeScalars.allSatisfy({ safeScalars.contains($0) }) {
         return s
     }
     return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
