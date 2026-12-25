@@ -81,6 +81,12 @@ public struct DistInfoParser: Sendable {
     /// Parses `METADATA`, `RECORD`, optional `INSTALLER`, and `REQUESTED`
     /// marker presence from `directory`.
     public func parse(directory: URL) throws -> DistInfo {
+        try parse(directory: directory, includingRecord: true)
+    }
+
+    /// Leaves out `RECORD`, the list of installed files, when it isn't wanted:
+    /// it is by far the slowest part to read.
+    func parse(directory: URL, includingRecord: Bool) throws -> DistInfo {
         let metadata = try parseMetadataOnly(directory: directory)
 
         return DistInfo(
@@ -91,7 +97,7 @@ public struct DistInfoParser: Sendable {
             author: metadata.author,
             license: metadata.license,
             description: metadata.description,
-            recordPaths: try parseRecordIfPresent(in: directory),
+            recordPaths: includingRecord ? try parseRecordIfPresent(in: directory) : [],
             installer: parseInstallerIfPresent(in: directory),
             requiresDist: metadata.requiresDist,
             requestedMarkerPresent: directoryAccess.fileExists(
@@ -324,7 +330,8 @@ public struct DistInfoParser: Sendable {
         return (text, "")
     }
 
-    private func parseRecordIfPresent(in directory: URL) throws -> [String] {
+    /// The installed files, or none when the list is missing or unreadable.
+    func parseRecordIfPresent(in directory: URL) throws -> [String] {
         let url = directory.appendingPathComponent("RECORD")
         do {
             return try parseRecord(at: url)

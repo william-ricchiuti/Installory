@@ -46,7 +46,10 @@ public struct PipScanner: PackageScanner, Sendable {
         for interpreter in interpreters {
             try Task.checkCancellation()
             let found = try await packagesFor(interpreter: interpreter, sizer: &sizer)
-            packages += found.filter { seen.insert($0.id).inserted }
+            // One package can leave two records with its name spelled two ways.
+            packages += found.filter {
+                seen.insert("\($0.qualifier ?? "")\n" + PackageIdentity.normalizedName($0.name, manager: .pip)).inserted
+            }
         }
         try Task.checkCancellation()
         if packages.isEmpty, discovery.sawPermissionDenial {
@@ -104,12 +107,15 @@ public struct PipScanner: PackageScanner, Sendable {
 
         // `.dist-info` first, so it wins when a package has left both behind.
         let readers: [(suffix: String, read: (URL) throws -> DistInfo)] = [
-            (".dist-info", parser.parse(directory:)),
+            (".dist-info", { try parser.parse(directory: $0, includingRecord: false) }),
             (".egg-info", parser.parseEggInfo(at:)),
         ]
         var result: [InstalledDistribution] = []
         for reader in readers {
-            for entry in entries where entry.lastPathComponent.hasSuffix(reader.suffix) {
+            // pip renames a folder to start with `~` while it replaces a package.
+            // One left behind by a failed update isn't an installed package.
+            for entry in entries where entry.lastPathComponent.hasSuffix(reader.suffix)
+                && !entry.lastPathComponent.hasPrefix("~") {
                 try Task.checkCancellation()
                 do {
                     let info = try reader.read(entry)
@@ -162,8 +168,11 @@ public struct PipScanner: PackageScanner, Sendable {
 
         let executablePath = interpreter.executable.path
         let deps = Self.dependencyNames(of: distInfo, requestedNames: requestedNames)
-        let sizeRoots = try safeRecordRoots(
-            distInfo.recordPaths,
+        // Reading and checking every package's file list takes far longer than
+        // reading the packages. With many environments it would use up the whole
+        // time limit, and then no package would be listed at all.
+        let sizeRoots = sizer.isSpent ? nil : try safeRecordRoots(
+            try parser.parseRecordIfPresent(in: distInfoDir),
             sitePackages: sitePackages,
             interpreter: interpreter
         )
@@ -213,6 +222,7 @@ public struct PipScanner: PackageScanner, Sendable {
     /// `..` components are allowed only while they remain inside this interpreter's
     /// installation root (for example `../../../bin/tool`). Absolute paths and any
     /// escaping entry invalidate the whole measurement before filesystem access.
+    /// Links that lead out of the root are caught by the measurement itself.
     private func safeRecordRoots(
         _ recordPaths: [String],
         sitePackages: URL,
@@ -220,9 +230,6 @@ public struct PipScanner: PackageScanner, Sendable {
     ) throws -> [SizeRoot]? {
         guard !recordPaths.isEmpty else { return nil }
         let installRoot = Self.installRoot(of: interpreter, holding: sitePackages)
-            .standardizedFileURL
-        let resolvedInstallRoot = directoryAccess
-            .resolvingSymlinks(at: installRoot)
             .standardizedFileURL
         var seen: Set<String> = []
         var roots: [SizeRoot] = []
@@ -237,12 +244,6 @@ public struct PipScanner: PackageScanner, Sendable {
                 .appendingPathComponent(recordPath, isDirectory: false)
                 .standardizedFileURL
             guard Self.isContained(candidate, in: installRoot) else { return nil }
-            let resolvedCandidate = directoryAccess
-                .resolvingSymlinks(at: candidate)
-                .standardizedFileURL
-            guard Self.isContained(resolvedCandidate, in: resolvedInstallRoot) else {
-                return nil
-            }
             if seen.insert(candidate.path).inserted {
                 roots.append(.file(candidate))
             }

@@ -82,11 +82,20 @@ struct BoundedDirectorySizer {
         self.scanStartedAt = clock.now
     }
 
+    /// True once this scan's share of time or files is used up, so every
+    /// further measurement would come back empty. Callers can then skip the
+    /// work that only prepares one.
+    var isSpent: Bool {
+        scanEntries >= limits.maxEntriesPerScan
+            || scanStartedAt.duration(to: clock.now) >= limits.maxDurationPerScan
+    }
+
     mutating func measure(
         _ roots: [SizeRoot],
         constrainedTo allowedRoot: URL? = nil
     ) async throws -> DirectorySizeResult {
         try Task.checkCancellation()
+        let measurementStartedAt = clock.now
         if let allowedRoot {
             let resolvedBoundary = directoryAccess
                 .resolvingSymlinks(at: allowedRoot.standardizedFileURL)
@@ -99,9 +108,13 @@ struct BoundedDirectorySizer {
                 guard Self.isContained(resolvedRoot, in: resolvedBoundary) else {
                     return .incomplete(.unsafeRoot)
                 }
+                // Following links costs time too, and a Python package can
+                // list tens of thousands of files.
+                if let reason = timeUsedUp(since: measurementStartedAt) {
+                    return .incomplete(reason)
+                }
             }
         }
-        let measurementStartedAt = clock.now
         var measurementEntries = 0
         var measurementBytes: Int64 = 0
         var seenPaths: Set<String> = []
@@ -211,18 +224,22 @@ struct BoundedDirectorySizer {
         measurementEntries: Int
     ) async throws -> DirectorySizeIncompleteReason? {
         try Task.checkCancellation()
-        let now = clock.now
-        if measurementStartedAt.duration(to: now) >= limits.maxDurationPerMeasurement {
-            return .timeLimit
-        }
-        if scanStartedAt.duration(to: now) >= limits.maxDurationPerScan {
-            return .scanTimeLimit
-        }
+        if let reason = timeUsedUp(since: measurementStartedAt) { return reason }
         if measurementEntries.isMultiple(of: 32) {
             await Task.yield()
             try Task.checkCancellation()
         }
         return nil
+    }
+
+    private func timeUsedUp(
+        since measurementStartedAt: ContinuousClock.Instant
+    ) -> DirectorySizeIncompleteReason? {
+        let now = clock.now
+        if measurementStartedAt.duration(to: now) >= limits.maxDurationPerMeasurement {
+            return .timeLimit
+        }
+        return scanStartedAt.duration(to: now) >= limits.maxDurationPerScan ? .scanTimeLimit : nil
     }
 
     private func addingWithoutOverflow(_ lhs: Int64, _ rhs: Int64) -> Int64? {
