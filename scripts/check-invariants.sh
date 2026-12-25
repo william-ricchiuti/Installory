@@ -350,7 +350,12 @@ reject_swift_pattern \
 # --- Read-only ---------------------------------------------------------------
 reject_swift_pattern \
     "File deletion, moves or attribute changes" \
-    "$NAME(removeItem|trashItem|moveItem|copyItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink|setAttributes|setResourceValues?|createFile|unlink|rmdir)[[:space:]]*\\(|\\([[:space:]]*for(Writing|Updating)(To|AtPath)?:|$NAME(NSFileCoordinator|FileWrapper|OutputStream|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)$END|$C_FUNCTION(fopen|freopen|rename|renamex_np|ftruncate|copyfile|clonefile|chmod|fchmod|chown|mkdir|mkstemp|mkdtemp|symlink|unlinkat|setxattr|removexattr|utimes)[[:space:]]*\\(|${NAME}Darwin\\.(truncate|remove|link)[[:space:]]*\\("
+    "$NAME(removeItem|trashItem|copyItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink|setAttributes|setResourceValues?|createFile|unlink|rmdir)[[:space:]]*\\(|\\([[:space:]]*for(Writing|Updating)(To|AtPath)?:|$NAME(NSFileCoordinator|FileWrapper|OutputStream|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)$END|$C_FUNCTION(fopen|freopen|rename|renamex_np|ftruncate|copyfile|clonefile|chmod|fchmod|chown|mkdir|mkstemp|mkdtemp|symlink|unlinkat|setxattr|removexattr|utimes)[[:space:]]*\\(|${NAME}Darwin\\.(truncate|remove|link)[[:space:]]*\\("
+# The app may move its own damaged database aside, inside its own data folder.
+reject_swift_pattern \
+    "File moves" \
+    "${NAME}moveItem[[:space:]]*\\(" \
+    Installory/Sources/InstalloryCore/Persistence/Database.swift
 reject_swift_pattern \
     "File writes outside the app's data folder and Save-panel destinations" \
     "${NAME}createDirectory[[:space:]]*\\(|\\.write\\([[:space:]]*(to|toFile|contentsOf):" \

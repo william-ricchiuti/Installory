@@ -116,8 +116,9 @@ It asks for your home folder, read only, and separately for Homebrew's folder,
 which is usually outside it. In your home folder it opens package folders, AI tool
 settings and editor extensions, and it looks at file and folder names in your
 other folders to find projects. It skips Documents, Desktop, Downloads,
-Pictures, Movies, Music and most of Library. **If you keep projects in Documents
-or Desktop, add that folder yourself.**
+Pictures, Movies, Music, most of Library, and folders that hold keys, such as
+`.ssh`. **If you keep projects in Documents or Desktop, add that folder
+yourself.**
 
 macOS gives the app access to the whole home folder, so this is a rule in
 Installory's code, not a limit macOS enforces.

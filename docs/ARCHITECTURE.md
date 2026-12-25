@@ -280,7 +280,8 @@ build when:
   (only methods called on it directly can be checked);
 - a file is deleted, moved, copied, linked, opened for writing or has its
   attributes changed, or a write happens outside the two files that save
-  user-chosen exports (`AppCoordinator`, `ScriptSheetView`);
+  user-chosen exports (`AppCoordinator`, `ScriptSheetView`) (`Database` may move the app's own
+  damaged database aside);
 - `bookmarkData(` is called anywhere but `FolderAccessManager`, or without
   `.securityScopeAllowOnlyReadAccess`;
 - `project.yml` or `Package.swift` adds a package other than GRDB, a plugin or a

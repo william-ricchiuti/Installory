@@ -124,6 +124,7 @@ bad '@Environment(\.openURL) var openURL'
 
 # --- Changing files
 bad 'try FileManager.default.removeItem(at: url)'
+bad 'try FileManager.default.moveItem(at: url, to: other)'
 bad 'try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)'
 bad 'try data.write(to: url)'
 bad 'try data.write(
