@@ -5,9 +5,11 @@ import Foundation
 /// Pure formatter — no filesystem access. The caller persists the returned
 /// string. CSV is RFC 4180 quoting: fields containing comma, quote, or newline
 /// are wrapped in double quotes with internal `"` doubled. Cells beginning with
-/// a spreadsheet formula prefix are neutralized with a leading apostrophe.
-/// Markdown uses GitHub pipe tables; pipes and backticks in cells are escaped so
-/// the table stays well-formed.
+/// a spreadsheet formula prefix are neutralized with a leading apostrophe, except
+/// scoped npm names (`@scope/name`), which can't be a formula.
+/// Markdown uses GitHub pipe tables; characters with a meaning in Markdown are
+/// escaped so the table stays well-formed and names stay plain text.
+/// Sign-in details in recorded addresses are left out of every format.
 public struct InventoryExporter: Sendable {
     public enum Format: String, Sendable, CaseIterable {
         case csv
@@ -26,7 +28,8 @@ public struct InventoryExporter: Sendable {
     public init() {}
 
     public func export(_ packages: [Package], format: Format) -> String {
-        switch format {
+        let packages = packages.map(\.withoutCredentials)
+        return switch format {
         case .csv:      renderCSV(packages)
         case .markdown: renderMarkdown(packages)
         case .json:     renderJSON(packages)
@@ -57,7 +60,7 @@ public struct InventoryExporter: Sendable {
     // MARK: - CSV
 
     private func renderCSV(_ packages: [Package]) -> String {
-        let header = "manager,name,version,qualifier,install_path,installed_at,confidence,is_explicit,is_read_only,dependencies"
+        let header = "manager,name,version,qualifier,install_path,installed_at,confidence,is_explicit,is_read_only,dependencies,size_bytes"
         let iso = ISO8601DateFormatter()
         let rows = packages.map { pkg -> String in
             [
@@ -71,6 +74,7 @@ public struct InventoryExporter: Sendable {
                 pkg.isExplicit ? "true" : "false",
                 pkg.isReadOnly ? "true" : "false",
                 pkg.dependencies.joined(separator: ";"),
+                pkg.sizeBytes.map(String.init) ?? "",
             ]
             .map(csvCell)
             .joined(separator: ",")
@@ -80,16 +84,26 @@ public struct InventoryExporter: Sendable {
 
     private func csvCell(_ field: String) -> String {
         let safeField: String
-        let firstSignificant = field.first { !$0.isWhitespace }
+        let firstSignificant = field.first { !$0.isWhitespace && $0 != "\u{FEFF}" }
         if let first = field.first, first == "\t" || first == "\r" || first == "\n" {
             safeField = "'\(field)"
-        } else if let firstSignificant, "=+-@".contains(firstSignificant) {
+        } else if let firstSignificant, "=+-@＝＋－＠".contains(firstSignificant), !isScopedNpmName(field) {
             safeField = "'\(field)"
         } else {
             safeField = field
         }
 
         return csvQuote(safeField)
+    }
+
+    /// `@scope/name`, or several joined with `;`. Nothing in that shape can call
+    /// a function or reach another program, and an apostrophe in front would
+    /// stop scripts that read the file from matching the name.
+    private func isScopedNpmName(_ field: String) -> Bool {
+        field.range(
+            of: #"^@[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+(?:;@?[A-Za-z0-9._~/-]+)*$"#,
+            options: .regularExpression
+        ) != nil
     }
 
     private func csvQuote(_ field: String) -> String {
@@ -138,8 +152,31 @@ public struct InventoryExporter: Sendable {
     }
 
     private func mdCell(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "|", with: "\\|")
-            .replacingOccurrences(of: "\n", with: " ")
+        ExportText.markdownCell(text)
+    }
+}
+
+private extension Package {
+    var withoutCredentials: Package {
+        guard let qualifier else { return self }
+        let cleaned = ExportText.withoutCredentials(qualifier)
+        guard cleaned != qualifier else { return self }
+        return Package(
+            id: ExportText.withoutCredentials(id),
+            manager: manager,
+            qualifier: cleaned,
+            name: name,
+            version: version,
+            installPath: installPath,
+            installedAt: installedAt,
+            installedAtConfidence: installedAtConfidence,
+            sizeBytes: sizeBytes,
+            isExplicit: isExplicit,
+            isReadOnly: isReadOnly,
+            dependencies: dependencies,
+            artifactPaths: artifactPaths,
+            lastSeen: lastSeen,
+            summary: summary
+        )
     }
 }

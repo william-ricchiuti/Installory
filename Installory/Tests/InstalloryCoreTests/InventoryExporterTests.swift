@@ -96,6 +96,61 @@ struct InventoryExporterTests {
         #expect(csv.contains("brew,'\(name),1.0.0"))
     }
 
+    @Test("Scoped npm names keep their real spelling in CSV; formulas starting with @ don't")
+    func csvScopedNpmNames() {
+        let exporter = InventoryExporter()
+        #expect(exporter.export([makePackage(name: "@angular/cli")], format: .csv).contains("brew,@angular/cli,"))
+        for formula in ["@SUM(1)/2", "@a/b!A1", "@a/b|'x'!z", "@a/b;=1+1"] {
+            #expect(exporter.export([makePackage(name: formula)], format: .csv).contains("'@"))
+        }
+    }
+
+    @Test("CSV formulas behind a byte-order mark or in full-width characters are neutralized")
+    func csvUnusualFormulaPrefixes() {
+        for name in ["\u{FEFF}=1+1", "\u{FF1D}1+1"] {
+            #expect(InventoryExporter().export([makePackage(name: name)], format: .csv).contains("brew,'\(name),"))
+        }
+    }
+
+    @Test("CSV lists the size in bytes")
+    func csvIncludesSize() {
+        let csv = InventoryExporter().export([makePackage(name: "jq", sizeBytes: 42_000)], format: .csv)
+        #expect(csv.contains(",size_bytes\n"))
+        #expect(csv.hasSuffix(",42000\n"))
+        #expect(InventoryExporter().export([makePackage(name: "jq")], format: .csv).hasSuffix(",\n"))
+    }
+
+    @Test("Sign-in details in a Cargo source are left out of every export", arguments: InventoryExporter.Format.allCases)
+    func signInDetailsAreNotExported(format: InventoryExporter.Format) {
+        let marker = "marker" + "value"
+        let source = "git+https://bot:\(marker)@git.example.com/corp/t#abc"
+        let package = Package(
+            id: "cargo:\(source):t", manager: .cargo, qualifier: source, name: "t", version: "1.0.0",
+            installPath: nil, installedAt: nil, installedAtConfidence: .low, sizeBytes: nil,
+            isExplicit: true, isReadOnly: false, dependencies: [], lastSeen: Date(timeIntervalSince1970: 0)
+        )
+        let text = InventoryExporter().export([package], format: format)
+        #expect(!text.contains(marker))
+        if format != .markdown {
+            #expect(text.contains("git+https:") && text.contains("git.example.com"))
+        }
+    }
+
+    @Test("Only sign-in details are removed from an address")
+    func addressesWithoutCredentials() {
+        let cases = [
+            ("git+https://abc@github.com/x/y#1", "git+https://github.com/x/y#1"),
+            ("git+ssh://git@github.com/x/y", "git+ssh://git@github.com/x/y"),
+            ("git+ssh://git:pw@github.com/x/y", "git+ssh://github.com/x/y"),
+            ("registry+https://github.com/rust-lang/crates.io-index", "registry+https://github.com/rust-lang/crates.io-index"),
+            ("/Users/a/@scope/x", "/Users/a/@scope/x"),
+            ("https://unpkg.com/@scope/x@1", "https://unpkg.com/@scope/x@1"),
+        ]
+        for (input, expected) in cases {
+            #expect(ExportText.withoutCredentials(input) == expected)
+        }
+    }
+
     @Test("CSV formula prefixes hidden behind whitespace or control rows are neutralized")
     func csvFormulaWhitespacePrefixesAreNeutralized() {
         let spaced = InventoryExporter().export(
@@ -137,7 +192,7 @@ struct InventoryExporterTests {
         #expect(!markdown.contains("| '=1+1 |"))
     }
 
-    private func makePackage(name: String) -> Package {
+    private func makePackage(name: String, sizeBytes: Int64? = nil) -> Package {
         Package(
             id: "brew::\(name)",
             manager: .brew,
@@ -147,7 +202,7 @@ struct InventoryExporterTests {
             installPath: URL(fileURLWithPath: "/opt/example"),
             installedAt: nil,
             installedAtConfidence: .low,
-            sizeBytes: nil,
+            sizeBytes: sizeBytes,
             isExplicit: true,
             isReadOnly: false,
             dependencies: [],
