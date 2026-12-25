@@ -54,7 +54,9 @@ struct EndToEndScanTests {
         func modificationDate(at url: URL) -> Date? { system.modificationDate(at: real(url.path)) }
         func metadata(at url: URL) throws -> FileSystemItemMetadata { try system.metadata(at: real(url.path)) }
         func resolvingSymlinks(at url: URL) -> URL {
-            let path = real(url.standardizedFileURL.path).resolvingSymlinksInPath().path
+            var path = real(url.standardizedFileURL.path).resolvingSymlinksInPath().path
+            // macOS may leave "/private" in front of a path that doesn't exist.
+            if path.hasPrefix("/private" + root.path) { path.removeFirst("/private".count) }
             guard path.hasPrefix(root.path) else { return URL(fileURLWithPath: path) }
             return URL(fileURLWithPath: "/" + path.dropFirst(root.path.count).drop { $0 == "/" })
         }
