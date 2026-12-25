@@ -48,18 +48,21 @@ public enum FreeUpSpace {
     ///   - orphanedIDs: Orphan-candidate ids (`[Package].orphanedPackages`).
     ///     Pass a precomputed set to avoid recomputing it; `nil` computes it
     ///     from `packages` with `denylist`.
+    ///     A precomputed set must use the same `programsInUse`.
+    ///   - programsInUse: What the user's AI tools run; those are never offered.
     ///   - excludingPackageIDs: Package ids never to include, such as hidden rows.
     public static func bundle(
         packages: [Package],
         now: Date,
         reverseDependencyIndex: ReverseDependencyIndex,
         denylist: Denylist = .default,
+        programsInUse: ProgramsInUse = .none,
         orphanedIDs: Set<String>? = nil,
         excludingPackageIDs: Set<String> = [],
         limit: Int = 5
     ) -> FreeUpSpaceBundle {
         let orphans = orphanedIDs
-            ?? Set(packages.orphanedPackages(denylist: denylist).map(\.id))
+            ?? Set(packages.orphanedPackages(denylist: denylist, programsInUse: programsInUse).map(\.id))
         let safe = cleanupScores(for: packages, now: now).filter { scored in
             let package = scored.package
             guard !excludingPackageIDs.contains(package.id),
@@ -73,7 +76,8 @@ public enum FreeUpSpace {
                 for: package,
                 reverseDependencyIndex: reverseDependencyIndex,
                 orphanedIDs: orphans,
-                denylist: denylist
+                denylist: denylist,
+                programsInUse: programsInUse
             )
             return verdict.safety == .safe
         }

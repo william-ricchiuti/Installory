@@ -26,7 +26,8 @@ extension [Package] {
     /// - no other package in the **same manager and qualifier** lists its name
     ///   in `dependencies`, and no other manager's package runs on it
     /// - it isn't something whose use never shows in a package list: an app, a
-    ///   version manager or a project's own Python package
+    ///   version manager, a project's own Python package, or a program in
+    ///   `programsInUse`
     ///
     /// The result is sorted by manager raw value, then name, for deterministic
     /// output. The input array is never mutated.
@@ -34,8 +35,13 @@ extension [Package] {
     /// - Parameter denylist: The denylist to apply; defaults to
     ///   `Denylist.default`. Pass a custom `Denylist` in tests or when the
     ///   caller needs to suppress specific packages.
+    /// - Parameter programsInUse: What the user's AI tools run. Defaults to
+    ///   nothing known.
     /// - Returns: Orphan candidates, sorted manager-then-name.
-    public func orphanedPackages(denylist: Denylist = .default) -> [Package] {
+    public func orphanedPackages(
+        denylist: Denylist = .default,
+        programsInUse: ProgramsInUse = .none
+    ) -> [Package] {
         let index = ReverseDependencyIndex(packages: self)
         return self
             .filter { pkg in
@@ -43,6 +49,7 @@ extension [Package] {
                     && pkg.isExplicit
                     && !pkg.isReadOnly
                     && !denylist.isDenylisted(pkg)
+                    && programsInUse.reason(for: pkg) == nil
                     && RemovalSafetyAnalysis.hiddenUseReason(for: pkg, denylist: denylist) == nil
                     && !index.isUsed(pkg)
             }

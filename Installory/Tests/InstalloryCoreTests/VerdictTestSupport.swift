@@ -20,17 +20,17 @@ func testRow(
     )
 }
 
-func testVerdict(_ package: Package, in all: [Package]) -> RemovalSafetyVerdict {
+func testVerdict(_ package: Package, in all: [Package], uses: ProgramsInUse = .none) -> RemovalSafetyVerdict {
     RemovalSafetyAnalysis.verdict(
         for: package, reverseDependencyIndex: ReverseDependencyIndex(packages: all),
-        orphanedIDs: Set(all.orphanedPackages().map(\.id))
+        orphanedIDs: Set(all.orphanedPackages(programsInUse: uses).map(\.id)), programsInUse: uses
     )
 }
 
-func offeredRows(_ all: [Package], limit: Int = 50) -> [Package] {
+func offeredRows(_ all: [Package], uses: ProgramsInUse = .none, limit: Int = 50) -> [Package] {
     FreeUpSpace.bundle(
         packages: all, now: day, reverseDependencyIndex: ReverseDependencyIndex(packages: all),
-        limit: limit
+        programsInUse: uses, limit: limit
     ).candidates.map(\.package)
 }
 
@@ -39,13 +39,13 @@ func offeredNames(_ all: [Package], limit: Int = 50) -> [String] {
 }
 
 func expectNotSafe(
-    _ package: Package, in all: [Package], _ safety: RemovalSafety = .caution,
+    _ package: Package, in all: [Package], uses: ProgramsInUse = .none, _ safety: RemovalSafety = .caution,
     sourceLocation: SourceLocation = #_sourceLocation
 ) {
-    #expect(testVerdict(package, in: all).safety == safety, "\(package.name)", sourceLocation: sourceLocation)
-    #expect(!offeredRows(all).contains(package), "\(package.name)", sourceLocation: sourceLocation)
+    #expect(testVerdict(package, in: all, uses: uses).safety == safety, "\(package.name)", sourceLocation: sourceLocation)
+    #expect(!offeredRows(all, uses: uses).contains(package), "\(package.name)", sourceLocation: sourceLocation)
     #expect(
-        !all.orphanedPackages().contains { $0.id == package.id },
+        !all.orphanedPackages(programsInUse: uses).contains { $0.id == package.id },
         "\(package.name)", sourceLocation: sourceLocation
     )
 }

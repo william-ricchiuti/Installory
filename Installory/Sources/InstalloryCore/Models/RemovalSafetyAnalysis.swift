@@ -44,11 +44,14 @@ public enum RemovalSafetyAnalysis {
     ///   - orphanedIDs: Package IDs classified as orphan candidates
     ///     (`[Package].orphanedPackages`). Passed as a set for O(1) membership.
     ///   - denylist: Denylist to consult; defaults to `Denylist.default`.
+    ///   - programsInUse: What the user's MCP servers, hooks and AI tools run.
+    ///     Defaults to nothing known.
     public static func verdict(
         for package: Package,
         reverseDependencyIndex: ReverseDependencyIndex,
         orphanedIDs: Set<String>,
-        denylist: Denylist = .default
+        denylist: Denylist = .default,
+        programsInUse: ProgramsInUse = .none
     ) -> RemovalSafetyVerdict {
         // 1. Read-only packages are managed by the system; never removable.
         if package.isReadOnly {
@@ -74,6 +77,11 @@ public enum RemovalSafetyAnalysis {
                 safety: .leaveAlone,
                 reasons: ["On Installory\u{2019}s list of tools many others rely on: \(reason)"]
             )
+        }
+
+        // 3b. The user's own AI setup starts it.
+        if let use = programsInUse.reason(for: package) {
+            return RemovalSafetyVerdict(safety: .caution, reasons: [use])
         }
 
         // 4. No scripted removal command exists.
