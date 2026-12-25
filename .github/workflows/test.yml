@@ -174,8 +174,8 @@ jobs:
       # Xcode picked another GRDB than the one the Core tests ran with.
       - name: Check that the app uses the locked GRDB
         run: |
-          expected=$(grep '"revision"' Installory/Package.resolved)
-          used=$(grep '"revision"' Installory.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved)
+          expected=$(grep -Eo '"revision" *: *"[0-9a-f]+"' Installory/Package.resolved | tr -d ' ')
+          used=$(grep -Eo '"revision" *: *"[0-9a-f]+"' Installory.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved | tr -d ' ')
           echo "locked: $expected"
           echo "used:   $used"
           [ "$expected" = "$used" ]
