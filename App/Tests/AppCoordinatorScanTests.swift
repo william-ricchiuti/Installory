@@ -509,6 +509,33 @@ struct AppCoordinatorScanTests {
         #expect(coordinator.filteredPackageSource.map(\.id) == [aom.id])
     }
 
+    @Test("A second press while a script is being prepared does nothing")
+    func secondPressIsIgnored() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = ScanGate()
+        let coordinator = AppCoordinator(
+            dataDirectoryOverride: directory,
+            snapshotCaptureOverride: { _, _, _ in
+                await gate.enter()
+                throw UserStateTestError()
+            }
+        )
+        let wget = package("wget")
+        let first = Task {
+            await coordinator.generateAndShowCleanupScript(packages: [wget], captureSnapshot: true)
+        }
+        await gate.waitUntilStarted()
+        #expect(coordinator.isPreparingRemovalScript)
+        await coordinator.generateAndShowCleanupScript(packages: [wget], captureSnapshot: true)
+        await gate.open()
+        await first.value
+
+        #expect(await gate.startCount == 1)
+        #expect(coordinator.cleanupResult != nil)
+        #expect(!coordinator.isPreparingRemovalScript)
+    }
+
     // MARK: Folder paths
 
     @Test("A path no allowed folder covers isn't reported as gone")

@@ -1795,7 +1795,7 @@ final class AppCoordinator {
             persistSettings()
         }
         isPreparingRemovalScript = true
-        await generateAndShowCleanupScript(packages: packages, captureSnapshot: takeSnapshot)
+        await prepareCleanupResult(packages: packages, captureSnapshot: takeSnapshot)
         isPreparingRemovalScript = false
         pendingRemovalPackages = nil
     }
@@ -1806,8 +1806,16 @@ final class AppCoordinator {
         pendingRemovalPackages = nil
     }
 
-    /// Generates a cleanup script, optionally capturing a snapshot first.
+    /// Generates a cleanup script, optionally capturing a snapshot first. A
+    /// second press while the first is still at work does nothing.
     func generateAndShowCleanupScript(packages packagesToRemove: [Package], captureSnapshot: Bool) async {
+        guard !packagesToRemove.isEmpty, !isPreparingRemovalScript else { return }
+        isPreparingRemovalScript = true
+        await prepareCleanupResult(packages: packagesToRemove, captureSnapshot: captureSnapshot)
+        isPreparingRemovalScript = false
+    }
+
+    private func prepareCleanupResult(packages packagesToRemove: [Package], captureSnapshot: Bool) async {
         guard !packagesToRemove.isEmpty else { return }
         // Both can change while the snapshot is being saved.
         let session = sessionGeneration
