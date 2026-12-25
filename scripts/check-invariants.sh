@@ -96,7 +96,7 @@ build_code_index() {
                             if (substr(rest, 1, 1) == "(") { push("I"); code = code " (" }
                             rest = substr(rest, 2)
                         } else if (multi[top]) {
-                            if (substr(rest, 1, 2 + hashes[top]) != "\"\"" marks) continue
+                            if (substr(rest, 1, 2 + hashes[top]) != ("\"\"" marks)) continue
                             rest = substr(rest, 3 + hashes[top])
                             code = code "\""
                             top--
