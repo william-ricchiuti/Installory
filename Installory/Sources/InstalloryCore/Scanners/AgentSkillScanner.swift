@@ -2,7 +2,8 @@ import Foundation
 
 /// Discovers the directories that may contain agent skills.
 ///
-/// Skill roots are tool-specific (Claude Code, opencode, shared `~/.agents`)
+/// Skill roots are tool-specific (Claude Code, Codex, Cursor, Gemini, opencode,
+/// shared `~/.agents`)
 /// plus project-level `.claude/skills` and `.agents/skills` directories inside
 /// directories the user has granted access to. Discovery is purely additive:
 /// candidates that do not exist as directories are ignored, and duplicates are
@@ -14,7 +15,11 @@ struct AgentSkillDiscovery {
         directoryAccess: any DirectoryAccessProvider
     ) -> [URL] {
         var candidates: [URL] = []
-        for relative in [".claude/skills", ".agents/skills", ".config/opencode/skills", ".opencode/skills"] {
+        for relative in [
+            ".claude/skills", ".agents/skills",
+            ".config/opencode/skills", ".config/opencode/skill", ".opencode/skills",
+            ".codex/skills", ".cursor/skills", ".gemini/skills",
+        ] {
             candidates.append(homeDirectory.appendingPathComponent(relative, isDirectory: true))
         }
         for granted in grantedURLs {
@@ -22,17 +27,7 @@ struct AgentSkillDiscovery {
             candidates.append(granted.appendingPathComponent(".agents/skills", isDirectory: true))
         }
 
-        var seen: Set<String> = []
-        var roots: [URL] = []
-        for candidate in candidates {
-            let standardized = candidate.standardizedFileURL
-            guard seen.insert(standardized.path).inserted else { continue }
-            guard directoryAccess.fileExists(at: standardized),
-                  let metadata = try? directoryAccess.metadata(at: standardized),
-                  metadata.kind == .directory else { continue }
-            roots.append(standardized)
-        }
-        return roots.sorted { $0.path < $1.path }
+        return LinkedFolders.existing(candidates, directoryAccess: directoryAccess)
     }
 }
 
@@ -69,6 +64,7 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
     private let limits: Limits
     private let directorySizeLimits: DirectorySizeLimits
     private let now: @Sendable () -> Date
+    private let denials = PermissionDenialRecorder()
 
     /// Discovers and uses every granted/existing agent skills root under the
     /// user's home directory plus project-level skills roots inside granted URLs.
@@ -131,9 +127,7 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
         }
         for root in skillRoots {
             guard !Task.isCancelled else { return false }
-            guard directoryAccess.fileExists(at: root),
-                  let metadata = try? directoryAccess.metadata(at: root),
-                  metadata.kind == .directory else {
+            guard !LinkedFolders.existing([root], directoryAccess: directoryAccess).isEmpty else {
                 continue
             }
             return !Task.isCancelled
@@ -151,17 +145,21 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
             throw AgentSkillScannerError.tooManySkillRoots(skillRoots.count)
         }
 
+        denials.reset()
         let observationDate = now()
         var sizer = BoundedDirectorySizer(
             directoryAccess: directoryAccess,
             limits: directorySizeLimits
         )
         var packages: [Package] = []
-        var seenSkillPaths: Set<String> = []
 
         for (rootIndex, root) in skillRoots.enumerated() {
             try await checkpoint(rootIndex)
-            let rootChildren = try directoryAccess.contentsOfDirectory(at: root)
+            let rootChildren = try LinkedFolders.contents(
+                of: root,
+                recordingDenialsIn: denials,
+                directoryAccess: directoryAccess
+            )
             try Task.checkCancellation()
             guard rootChildren.count <= limits.maximumSkillsPerRoot else {
                 throw AgentSkillScannerError.tooManySkillsPerRoot(root)
@@ -172,14 +170,18 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
                 .enumerated() {
                 try await checkpoint(index)
                 let candidate = child.standardizedFileURL
-                guard Self.isDirectChild(candidate, of: root) else {
-                    throw AgentSkillScannerError.unsafePath(candidate)
-                }
                 let name = candidate.lastPathComponent
                 // Skip hidden entries and the conventional "skills.disabled" bucket.
                 guard !name.hasPrefix("."), name != "skills.disabled" else { continue }
 
-                let metadata = try directoryAccess.metadata(at: candidate)
+                let metadata: FileSystemItemMetadata
+                do {
+                    metadata = try directoryAccess.metadata(at: candidate)
+                } catch {
+                    // One entry that vanished or can't be read doesn't hide the rest.
+                    if ScanCoordinator.isPermissionDenied(error) { denials.recordDenial() }
+                    continue
+                }
                 try Task.checkCancellation()
                 switch metadata.kind {
                 case .regularFile, .other:
@@ -191,17 +193,10 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
                         observationDate: observationDate
                     ))
                 case .directory:
-                    let skillDirectory = try realDirectory(
-                        at: candidate,
-                        containedIn: root,
-                        directChildOf: root
-                    )
-                    guard seenSkillPaths.insert(skillDirectory.path).inserted else {
-                        throw AgentSkillScannerError.unsafePath(skillDirectory)
-                    }
+                    guard isRealChild(candidate, of: root) else { continue }
                     packages.append(
                         try await directoryPackage(
-                            for: skillDirectory,
+                            for: candidate,
                             in: root,
                             observationDate: observationDate,
                             sizer: &sizer
@@ -212,6 +207,7 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
         }
 
         try Task.checkCancellation()
+        try denials.throwIfNothingFoundBecauseDenied(foundNothing: packages.isEmpty)
         return packages
     }
 
@@ -229,6 +225,11 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
             .standardizedFileURL
         let targetIsReachable = directoryAccess.fileExists(at: link)
         let artifactPaths = [resolved.path]
+        // Installers that keep one copy in `~/.agents/skills` link to it from
+        // each agent's folder, so read the description through the link.
+        let frontmatter = targetIsReachable
+            ? manifest(at: resolved.appendingPathComponent("SKILL.md")).data.map(SkillManifestParser.parse)
+            : nil
 
         // A dangling symlink cannot be reached through `installPath` (the target
         // is missing), so `installPath` is nil while `artifactPaths` still
@@ -240,7 +241,7 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
             manager: .agentSkill,
             qualifier: root.path,
             name: link.lastPathComponent,
-            version: "",
+            version: frontmatter?.version ?? "",
             installPath: targetIsReachable ? link : nil,
             installedAt: directoryAccess.modificationDate(at: link),
             installedAtConfidence: .medium,
@@ -249,7 +250,8 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
             isReadOnly: false,
             dependencies: [],
             artifactPaths: artifactPaths,
-            lastSeen: observationDate
+            lastSeen: observationDate,
+            summary: frontmatter?.summary
         )
     }
 
@@ -266,12 +268,7 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
         sizer: inout BoundedDirectorySizer
     ) async throws -> Package {
         try Task.checkCancellation()
-        let manifestURL = skillDirectory.appendingPathComponent("SKILL.md")
-        let manifest = try? boundedRegularFile(
-            at: manifestURL,
-            maximumBytes: limits.maximumManifestBytes,
-            containedIn: root
-        )
+        let manifest = self.manifest(at: skillDirectory.appendingPathComponent("SKILL.md"))
         try Task.checkCancellation()
 
         let measuredSize = try await sizer.measure(
@@ -279,14 +276,14 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
             constrainedTo: root
         ).sizeBytes
 
-        let frontmatter = manifest.map(SkillManifestParser.parse)
+        let frontmatter = manifest.data.map(SkillManifestParser.parse)
         return Package(
             id: id(root: root, name: skillDirectory.lastPathComponent),
             manager: .agentSkill,
             qualifier: root.path,
             name: skillDirectory.lastPathComponent,
             version: frontmatter?.version ?? "",
-            installPath: manifest == nil ? nil : skillDirectory,
+            installPath: manifest.isPresent ? skillDirectory : nil,
             installedAt: directoryAccess.modificationDate(at: skillDirectory),
             installedAtConfidence: .medium,
             sizeBytes: measuredSize,
@@ -303,75 +300,46 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
         "\(manager.rawValue):\(root.path):\(name)"
     }
 
-    private func boundedRegularFile(
-        at url: URL,
-        maximumBytes: Int,
-        containedIn root: URL
-    ) throws -> Data {
-        try Task.checkCancellation()
-        let standardized = url.standardizedFileURL
-        let resolved = directoryAccess
-            .resolvingSymlinks(at: standardized)
-            .standardizedFileURL
-        guard Self.isContained(resolved, in: root) else {
-            throw AgentSkillScannerError.unsafePath(standardized)
-        }
-
-        let metadata = try directoryAccess.metadata(at: standardized)
-        guard metadata.kind == .regularFile,
+    /// Reads a skill's `SKILL.md`, following it if it's a link.
+    ///
+    /// `isPresent` is true whenever there is a file to read, so a skill isn't
+    /// reported as broken just because Installory chose not to open it: a file
+    /// kept in Documents or another personal folder is left alone.
+    private func manifest(at url: URL) -> (isPresent: Bool, data: Data?) {
+        let target = directoryAccess.resolvingSymlinks(at: url).standardizedFileURL
+        guard target.lastPathComponent.lowercased().hasSuffix(".md") || target.path == url.standardizedFileURL.path,
+              let metadata = try? directoryAccess.metadata(at: target),
+              metadata.kind == .regularFile,
               let logicalSize = metadata.logicalSizeBytes,
               logicalSize >= 0,
-              maximumBytes >= 0,
-              logicalSize <= Int64(maximumBytes) else {
-            throw AgentSkillScannerError.manifestExceedsLimit(standardized)
-        }
-
-        let data: Data
-        do {
-            data = try directoryAccess.data(
-                contentsOf: standardized,
-                maximumBytes: maximumBytes,
-                from: .prefix
-            )
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw AgentSkillScannerError.manifestExceedsLimit(standardized)
-        }
-        try Task.checkCancellation()
-        guard data.count <= maximumBytes, Int64(data.count) == logicalSize else {
-            throw AgentSkillScannerError.manifestExceedsLimit(standardized)
-        }
-        return data
+              logicalSize <= Int64(limits.maximumManifestBytes) else { return (false, nil) }
+        guard !isInPersonalFolder(target) else { return (true, nil) }
+        guard let data = try? directoryAccess.data(
+                  contentsOf: target,
+                  maximumBytes: limits.maximumManifestBytes,
+                  from: .prefix
+              ),
+              Int64(data.count) == logicalSize else { return (false, nil) }
+        return (true, data)
     }
 
-    private func realDirectory(
-        at url: URL,
-        containedIn root: URL,
-        directChildOf expectedParent: URL? = nil
-    ) throws -> URL {
-        try Task.checkCancellation()
-        let standardized = url.standardizedFileURL
-        if let expectedParent,
-           !Self.isDirectChild(standardized, of: expectedParent.standardizedFileURL) {
-            throw AgentSkillScannerError.unsafePath(standardized)
+    private func isInPersonalFolder(_ url: URL) -> Bool {
+        let path = url.pathComponents
+        let home = UserHome.directory.standardizedFileURL
+        return [home, directoryAccess.resolvingSymlinks(at: home)].contains { home in
+            let base = home.standardizedFileURL.pathComponents
+            return path.count > base.count
+                && path.starts(with: base)
+                && PersonalFolders.isPersonalName(path[base.count])
         }
+    }
 
-        let metadata = try directoryAccess.metadata(at: standardized)
-        guard metadata.kind == .directory else {
-            throw AgentSkillScannerError.unsafePath(standardized)
-        }
-        let resolved = directoryAccess
-            .resolvingSymlinks(at: standardized)
-            .standardizedFileURL
-        guard Self.isContained(resolved, in: root) else {
-            throw AgentSkillScannerError.unsafePath(standardized)
-        }
-        if let expectedParent,
-           !Self.isDirectChild(resolved, of: expectedParent.standardizedFileURL) {
-            throw AgentSkillScannerError.unsafePath(standardized)
-        }
-        return resolved
+    /// True when `url` really sits directly inside `root`, once any links in
+    /// the path to `root` itself are followed.
+    private func isRealChild(_ url: URL, of root: URL) -> Bool {
+        directoryAccess.resolvingSymlinks(at: url).standardizedFileURL
+            .deletingLastPathComponent().standardizedFileURL.path
+            == directoryAccess.resolvingSymlinks(at: root).standardizedFileURL.path
     }
 
     private func checkpoint(_ index: Int) async throws {
@@ -381,23 +349,9 @@ public struct AgentSkillScanner: PackageScanner, Sendable {
             try Task.checkCancellation()
         }
     }
-
-    private static func isContained(_ candidate: URL, in root: URL) -> Bool {
-        let rootComponents = root.standardizedFileURL.pathComponents
-        let candidateComponents = candidate.standardizedFileURL.pathComponents
-        return candidateComponents.count >= rootComponents.count
-            && candidateComponents.prefix(rootComponents.count).elementsEqual(rootComponents)
-    }
-
-    private static func isDirectChild(_ candidate: URL, of parent: URL) -> Bool {
-        candidate.standardizedFileURL.deletingLastPathComponent().standardizedFileURL.path
-            == parent.standardizedFileURL.path
-    }
 }
 
 enum AgentSkillScannerError: Swift.Error, Equatable, Sendable {
-    case unsafePath(URL)
-    case manifestExceedsLimit(URL)
     case tooManySkillRoots(Int)
     case tooManySkillsPerRoot(URL)
 }
@@ -440,7 +394,9 @@ enum SkillManifestParser {
     }
 
     static func parse(_ text: String) -> Manifest {
-        var lines = text.components(separatedBy: .newlines)
+        let text = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        // Split on newline characters, treating a Windows line ending as one.
+        var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         guard let first = lines.first, first.trimmingCharacters(in: .whitespaces) == "---" else {
             return Manifest()
         }
@@ -460,17 +416,7 @@ enum SkillManifestParser {
                 .lowercased()
             var value = trimmed[trimmed.index(after: colon)...]
                 .trimmingCharacters(in: .whitespaces)
-            if value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 {
-                value = String(value.dropFirst().dropLast())
-            } else if value.hasPrefix("'"), value.hasSuffix("'"), value.count >= 2 {
-                value = String(value.dropFirst().dropLast())
-            }
-            if let comment = value.range(of: " #") {
-                value = String(value[..<comment.lowerBound])
-            }
-            value = value.trimmingCharacters(in: .whitespaces)
-
-            if ["|", ">", "|-", ">-", "|+", ">+"].contains(value) {
+            if ["|", ">", "|-", ">-", "|+", ">+"].contains(removingComment(from: value)) {
                 // Block scalar: consume the following indented lines.
                 var parts: [String] = []
                 while index < lines.count {
@@ -482,6 +428,16 @@ enum SkillManifestParser {
                     index += 1
                 }
                 value = parts.joined(separator: " ")
+            } else {
+                // A plain or quoted value can wrap onto indented lines.
+                while !value.isEmpty, index < lines.count,
+                      let first = lines[index].first, first == " " || first == "\t" {
+                    let next = lines[index].trimmingCharacters(in: .whitespaces)
+                    guard !next.isEmpty else { break }
+                    value += " " + next
+                    index += 1
+                }
+                value = unquoted(value)
             }
 
             switch key {
@@ -492,5 +448,40 @@ enum SkillManifestParser {
             }
         }
         return manifest
+    }
+
+    /// The text inside the quotes of a quoted value, or a plain value without
+    /// its trailing comment. A `#` inside quotes is part of the text.
+    private static func unquoted(_ value: String) -> String {
+        guard let quote = value.first, quote == "\"" || quote == "'" else {
+            return removingComment(from: value)
+        }
+        let body = value.dropFirst()
+        var index = body.startIndex
+        var result = ""
+        while index < body.endIndex {
+            let character = body[index]
+            let following = body.index(after: index)
+            let next = following < body.endIndex ? body[following] : nil
+            if quote == "\"", character == "\\", let next, next == "\"" || next == "\\" {
+                result.append(next)
+                index = body.index(after: following)
+            } else if quote == "'", character == "'", next == "'" {
+                result.append("'")
+                index = body.index(after: following)
+            } else if character == quote {
+                return result.trimmingCharacters(in: .whitespaces)
+            } else {
+                result.append(character)
+                index = following
+            }
+        }
+        // No closing quote: show the value as written.
+        return removingComment(from: value)
+    }
+
+    private static func removingComment(from value: String) -> String {
+        guard let comment = value.range(of: " #") else { return value }
+        return String(value[..<comment.lowerBound]).trimmingCharacters(in: .whitespaces)
     }
 }

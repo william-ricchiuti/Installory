@@ -163,6 +163,21 @@ struct ScannerRealFoldersTests {
 
     // MARK: - Linked and refused folders
 
+    @Test("a linked skills folder is scanned once, under its real path")
+    func linkedSkillsFolder() async throws {
+        let home = try TemporaryHome()
+        try home.addSkill(".agents/skills/bar")
+        try home.link(".claude/skills", to: ".agents/skills")
+        try home.addSkill("dotfiles/codex/skills/baz")
+        try home.link(".codex/skills", to: "dotfiles/codex/skills")
+        let skills = try await AgentSkillScanner(homeDirectory: home.url).scan()
+        #expect(Set(skills.compactMap(\.qualifier)) == [
+            home.url.appendingPathComponent(".agents/skills").path,
+            home.url.appendingPathComponent(".codex/skills").path,
+        ])
+        #expect(skills.count == 2)
+    }
+
     @Test("one refused folder doesn't hide the others")
     func partlyRefused() async throws {
         let home = try TemporaryHome()
@@ -176,6 +191,29 @@ struct ScannerRealFoldersTests {
         await #expect(throws: (any Error).self) {
             try await EditorExtensionScanner(homeDirectory: home.url, directoryAccess: all).scan()
         }
+    }
+
+    @Test("a linked SKILL.md is read, and a linked skill shows its description")
+    func linkedSkills() async throws {
+        let home = try TemporaryHome()
+        try home.addSkill("store/one", description: "\"Fix issue #12 and #13\"")
+        try FileManager.default.createDirectory(
+            at: home.url.appendingPathComponent(".claude/skills/one"), withIntermediateDirectories: true
+        )
+        try home.link(".claude/skills/one/SKILL.md", to: "store/one/SKILL.md")
+        try home.link(".claude/skills/two", to: "store/one")
+        let skills = try await AgentSkillScanner(homeDirectory: home.url).scan()
+        #expect(skills.map(\.name).sorted() == ["one", "two"])
+        #expect(skills.allSatisfy { $0.installPath != nil && $0.summary == "Fix issue #12 and #13" })
+    }
+
+    @Test("skill descriptions keep wrapped lines and quoted hashes")
+    func skillDescriptions() {
+        let parse = { (text: String) in SkillManifestParser.parse(text).summary }
+        #expect(parse("---\ndescription: 'Say \"it''s #1\"' # note\n---") == "Say \"it's #1\"")
+        #expect(parse("---\ndescription: First line\n  second line\nversion: 1\n---") == "First line second line")
+        #expect(parse("\u{FEFF}---\r\ndescription: Windows # note\r\n---\r\n") == "Windows")
+        #expect(parse("---\ndescription: \"a \\\"b\\\" c\"\n---") == "a \"b\" c")
     }
 
     // MARK: - Projects
