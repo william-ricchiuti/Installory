@@ -1239,7 +1239,7 @@ final class AppCoordinator {
             storageWarning = nil
             if let name = resources.damagedCopyName {
                 // An alert, because the next scan clears `storageWarning`.
-                actionError = "Installory\u{2019}s saved data was damaged, so it started a new file. Snapshots, notes and install history from before are not shown. The old file is kept as \(name)."
+                actionError = "Installory\u{2019}s saved data was damaged, so it started a new file. Notes and snapshots that could still be read were copied over; anything else from before is not shown. The old file is kept as \(name)."
             }
             return true
         case .failed(let reason):

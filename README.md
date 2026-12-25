@@ -90,8 +90,8 @@ failed=()
 
 # === Homebrew Formulae ===
 export HOMEBREW_NO_AUTOREMOVE=1
-echo "→ brew uninstall ripgrep"
-brew uninstall ripgrep
+echo "→ /opt/homebrew/bin/brew uninstall --formula ripgrep"
+/opt/homebrew/bin/brew uninstall --formula ripgrep
 [ $? -eq 0 ] || failed+=(ripgrep)
 
 if [ ${#failed[@]} -gt 0 ]; then
