@@ -592,6 +592,8 @@ enum SecretRedaction {
         if matches(#"^(?:~|\.{1,2}|\$\{?[A-Za-z_]+\}?)?/[^\s]*\.(?:json|pem|key|p8|p12|crt|cer|txt|env|ya?ml|toml|pub)$"#, value) { return true }
         // `<your token>`, `YOUR_API_KEY_HERE`, `xxxx`.
         if matches(#"^<[^<>]{1,80}>$|(?i)^your[-_ ][a-z_ -]{0,40}(?:key|token|secret|password)(?:[-_ ]here)?$|^(?:[xX]{3,}|\*{3,}|\.{3,})$"#, value) { return true }
+        // A 1Password address, and words that only hold the place of a key.
+        if matches(#"^op://\S+$|(?i)^(?:replace[-_ ]?me|replace[-_ ]with[-_ ][a-z_ -]{0,40}|(?:insert|enter)[-_ ]your[-_ ][a-z_ -]{0,40}|placeholder|[a-z]{2,6}[-_]\.{3})$"#, value) { return true }
         return value.contains("••••") || value.contains("[REDACTED")
     }
 

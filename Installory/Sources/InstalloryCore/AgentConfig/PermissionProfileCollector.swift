@@ -8,21 +8,22 @@ struct PermissionProfileCollector {
 
     func collect(
         reader: inout AgentConfigFileReader,
-        codexConfig: (url: URL, root: [String: TOMLValue])?
+        codexConfig: (url: URL, root: [String: TOMLValue])?,
+        settingsSecrets: inout [SettingsSecret]
     ) -> [PermissionProfile] {
         var profiles: [PermissionProfile] = []
         let userSettings = homeDirectory.appendingPathComponent(".claude/settings.json")
-        if let profile = claudeProfile(at: userSettings, scope: .user, reader: &reader) {
+        if let profile = claudeProfile(at: userSettings, scope: .user, reader: &reader, settingsSecrets: &settingsSecrets) {
             profiles.append(profile)
         }
         for project in projectRoots {
             let root = project.standardizedFileURL
             let shared = root.appendingPathComponent(".claude/settings.json")
-            if let profile = claudeProfile(at: shared, scope: .project(root), reader: &reader) {
+            if let profile = claudeProfile(at: shared, scope: .project(root), reader: &reader, settingsSecrets: &settingsSecrets) {
                 profiles.append(profile)
             }
             let local = root.appendingPathComponent(".claude/settings.local.json")
-            if let profile = claudeProfile(at: local, scope: .local(root), reader: &reader) {
+            if let profile = claudeProfile(at: local, scope: .local(root), reader: &reader, settingsSecrets: &settingsSecrets) {
                 profiles.append(profile)
             }
         }
@@ -35,12 +36,51 @@ struct PermissionProfileCollector {
     private func claudeProfile(
         at url: URL,
         scope: AgentConfigScope,
-        reader: inout AgentConfigFileReader
+        reader: inout AgentConfigFileReader,
+        settingsSecrets: inout [SettingsSecret]
     ) -> PermissionProfile? {
         guard let object = reader.readJSONObject(url, maximumBytes: limits.maximumConfigBytes) else {
             return nil
         }
-        return Self.claudeProfile(from: object, url: url, scope: scope, limits: limits)
+        let profile = Self.claudeProfile(from: object, url: url, scope: scope, limits: limits)
+        settingsSecrets += Self.writtenSecrets(in: object, profile: profile, file: url, limits: limits)
+        return profile
+    }
+
+    /// Keys written in the rules, the hooks or any other setting. `env` has
+    /// its own finding. "Yes, and don't ask again" saves a whole command, with
+    /// the key that was in it, so rules are a common place for one.
+    private static func writtenSecrets(
+        in object: [String: Any], profile: PermissionProfile, file: URL, limits: AgentConfigAuditor.Limits
+    ) -> [SettingsSecret] {
+        // These hold commands that fetch a key, not the key.
+        var found = SettingsSecretFinder.find(in: object, file: file, skipping: [
+            "env", "permissions", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh",
+        ])
+        func add(_ key: String, _ texts: [String]) {
+            for text in texts where AgentConfigSecretMasker.commandContainsSecret(text) {
+                let entry = SettingsSecret(file: file, value: MaskedValue(
+                    key: key, maskedValue: AgentConfigSecretMasker.redactCommand(text, maximumLength: 256), isLiteralSecret: true
+                ))
+                if !found.contains(entry) { found.append(entry) }
+            }
+        }
+        // The profile was masked already: look again only where something was
+        // hidden or cut off, because checking thousands of rules takes a while.
+        func mayHoldKey(_ shown: [String]) -> Bool {
+            shown.contains { $0.contains(AgentConfigSecretMasker.shortMask) || $0.hasSuffix("…") }
+        }
+        let permissions = object["permissions"] as? [String: Any] ?? [:]
+        for (list, shown) in [("allow", profile.allow), ("ask", profile.ask), ("deny", profile.deny)] where mayHoldKey(shown) {
+            add("permissions." + list, Array(AgentConfigJSON.stringArray(permissions[list]).prefix(limits.maximumRulesPerList)))
+        }
+        guard mayHoldKey(profile.hooks.flatMap(\.commands)) else { return found }
+        for (event, value) in (object["hooks"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
+            let groups = (value as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+            let hooks = groups + groups.flatMap { ($0["hooks"] as? [Any] ?? []).compactMap { $0 as? [String: Any] } }
+            add("hooks." + event, hooks.prefix(limits.maximumHooks).compactMap { AgentConfigJSON.string($0["command"]) })
+        }
+        return found
     }
 
     static func claudeProfile(

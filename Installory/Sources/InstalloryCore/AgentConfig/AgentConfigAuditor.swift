@@ -105,7 +105,7 @@ public struct AgentConfigAuditor: Sendable {
             homeDirectory: homeDirectory,
             projectRoots: projectRoots,
             limits: limits
-        ).collect(reader: &configReader, codexConfig: codexConfig)
+        ).collect(reader: &configReader, codexConfig: codexConfig, settingsSecrets: &settingsSecrets)
 
         let instructionFiles = InstructionFileCollector(
             homeDirectory: homeDirectory,

@@ -218,6 +218,12 @@ enum AgentConfigSecretMasker {
         return value
     }
 
+    /// True when a command or rule has a credential written in it.
+    static func commandContainsSecret(_ command: String) -> Bool {
+        let text = boundedForProcessing(command, maximumLength: 1_024)
+        return SecretRedaction.redact(text, replacement: shortMask, randomPathParts: false) != text
+    }
+
     // MARK: - Private
 
     /// Only the start of a very long command is shown, so only that much is

@@ -304,6 +304,7 @@ struct MCPServerCollector {
             configFile: file,
             enabled: enabled,
             hasInlineSecret: maskedArgs.foundSecret
+                || command.map(AgentConfigSecretMasker.commandContainsSecret) == true
                 || urlString.map(AgentConfigSecretMasker.urlContainsSecret) == true,
             workingDirectory: AgentConfigJSON.string(definition["cwd"]),
             remoteAddress: transport == .remote ? urlString : nil
@@ -312,7 +313,7 @@ struct MCPServerCollector {
 
     /// A `command` string can occasionally hold a whole command line.
     private static func maskCommand(_ command: String) -> String {
-        guard command.contains(" ") else { return command }
+        guard command.contains(" ") || AgentConfigSecretMasker.commandContainsSecret(command) else { return command }
         return AgentConfigSecretMasker.redactCommand(command, maximumLength: 512)
     }
 

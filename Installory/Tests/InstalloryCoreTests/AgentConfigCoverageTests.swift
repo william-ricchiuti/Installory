@@ -45,6 +45,49 @@ struct AgentConfigCoverageTests {
         #expect(!String(reflecting: result).contains("FAKEFAKE"))
     }
 
+    @Test("a key inside a saved rule, a hook or a one-line command is counted, and never shown", arguments: [
+        (".claude/settings.local.json", #"{"permissions":{"allow":["Bash(curl -H \"Authorization: Bearer FAKEFAKEFAKE12\" https://a.example)"]}}"#),
+        (".claude/settings.json", #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl -H 'X-Api-Key: FAKEFAKEFAKE12' https://a.example"}]}]}}"#),
+        (".claude/settings.json", #"{"hooks":{"Stop":[{"hooks":[{"type":"http","url":"https://a.example","headers":{"Authorization":"Bearer FAKEFAKEFAKE12"}}]}]}}"#),
+        (".mcp.json", #"{"mcpServers":{"x":{"command":"npx -y some-mcp --api-key FAKEFAKEFAKE12"}}}"#),
+    ])
+    func keysInCommands(path: String, text: String) {
+        let result = audit(["code/app/" + path: text])
+        #expect(result.literalSecretCount == 1)
+        #expect(result.findings.filter(\.isLiteralSecret).count == 1)
+        #expect(!String(reflecting: result).contains("FAKEFAKE"))
+    }
+
+    @Test("everyday rules, hooks, commands and stand-in values are not called keys")
+    func everydaySetups() {
+        let result = audit([
+            ".claude/settings.json": #"""
+            {"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1","ANTHROPIC_MODEL":"claude-opus-5-6","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"64000","ANTHROPIC_BASE_URL":"http://localhost:4000"},
+             "permissions":{"allow":["Bash(npm run test:*)","Bash(git diff:*)","Bash(npm run auth:login)","Read(~/.zshrc)","WebFetch(domain:docs.python.org)","Bash(gh auth token)","mcp__github__create_issue","Bash(TOKEN=$(gh auth token) npm test)","Bash(npm view foo:bar@1.2)"],"deny":["Read(./.env)","Read(./secrets/**)"]},
+             "apiKeyHelper":"/bin/generate_temp_api_key.sh","awsAuthRefresh":"aws sso login --profile my-work-profile1","enabledPlugins":{"auth-token@market":true},
+             "hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","command":"jq -r '.tool_input.file_path' | xargs npx prettier --write"}]}]},
+             "statusLine":{"type":"command","command":"~/.claude/statusline.sh"}}
+            """#,
+            ".cursor/mcp.json": #"""
+            {"mcpServers":{
+             "fs":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/Users/tester/Documents"]},
+             "gh":{"command":"docker","args":["run","-i","--rm","-e","GITHUB_PERSONAL_ACCESS_TOKEN","ghcr.io/github/github-mcp-server"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"${env:GITHUB_TOKEN}"}},
+             "git":{"command":"docker","args":["run","-p","8080:8080","-u","1000:1000","-v","/a:/b","mcp/git@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},
+             "pw":{"command":"npx","args":["@playwright/mcp@latest","--browser","chrome","--storage-state","~/auth.json","--port","8931"]},
+             "sb":{"url":"https://mcp.supabase.com/mcp?project_ref=abcdefghijklmnopqrst&read_only=true"},
+             "at":{"command":"npx","args":["-y","mcp-remote","https://mcp.atlassian.com/v1/sse","--header","Authorization:${AUTH_HEADER}"],"env":{"AUTH_HEADER":"Bearer ${TOKEN}"}},
+             "pg":{"command":"npx","args":["-y","@modelcontextprotocol/server-postgres","postgresql://localhost/mydb"]},
+             "rd":{"command":"uvx","args":["mcp-server-redis","--url","redis://localhost:6379/0"]},
+             "uv":{"command":"uv --directory /Users/tester/w run server.py"},
+             "new":{"command":"npx","args":["x"],"env":{"A_API_KEY":"YOUR_API_KEY","B_TOKEN":"your-token-here","OPENAI_API_KEY":"sk-...","C_KEY":"<YOUR_KEY>","D_KEY":"op://Private/openai/credential","E_TOKEN":"REPLACE_ME","GOOGLE_APPLICATION_CREDENTIALS":"/Users/tester/g.json","SSH_AUTH_SOCK":"/tmp/a","TOKENIZERS_PARALLELISM":"false"}}}}
+            """#,
+        ])
+        #expect(result.unreadableFiles.isEmpty)
+        #expect(result.servers.count == 10)
+        #expect(result.findings.filter(\.isLiteralSecret).map(\.explanation) == [])
+        #expect(result.literalSecretCount == 0)
+    }
+
     @Test("ordinary settings with key-like names are not called keys")
     func ordinarySettings() {
         let result = audit([
