@@ -1563,13 +1563,18 @@ final class AppCoordinator {
     /// "Here's my setup" prompt built from the same Markdown the environment
     /// report export writes.
     func setupPrompt(for agent: PromptAgent, now: Date = Date()) -> AgentPrompt {
-        let report = EnvironmentReportRenderer().render(
+        let report = Self.sampleDataLine(isDemoMode) + EnvironmentReportRenderer().render(
             packages: packages,
             duplicateGroups: duplicateGroups,
             orphans: orphanedPackages,
             now: now
         )
         return promptBuilder(for: agent).setupPrompt(environmentReport: report)
+    }
+
+    /// First line of anything exported from sample data.
+    private static func sampleDataLine(_ isSample: Bool) -> String {
+        isSample ? "> This is Installory\u{2019}s sample data, not a real Mac.\n\n" : ""
     }
 
     /// Copies the setup prompt and shows a short confirmation (menu command).
@@ -1628,7 +1633,10 @@ final class AppCoordinator {
     func exportEnvironmentReport() async -> URL? {
         let panel = NSSavePanel()
         panel.title = "Export Environment Report"
-        panel.nameFieldStringValue = "installory-environment-report.md"
+        let sampleLine = Self.sampleDataLine(isDemoMode)
+        panel.nameFieldStringValue = isDemoMode
+            ? "installory-sample-environment-report.md"
+            : "installory-environment-report.md"
         if let type = UTType(filenameExtension: "md") {
             panel.allowedContentTypes = [type]
         }
@@ -1642,7 +1650,7 @@ final class AppCoordinator {
         let exportDate = Date()
         do {
             try await Task.detached(priority: .utility) {
-                let content = EnvironmentReportRenderer().render(
+                let content = sampleLine + EnvironmentReportRenderer().render(
                     packages: exportPackages,
                     duplicateGroups: exportDuplicateGroups,
                     orphans: exportOrphans,
@@ -1662,7 +1670,8 @@ final class AppCoordinator {
     func exportInventory(format: InventoryExporter.Format) async -> URL? {
         let panel = NSSavePanel()
         panel.title = "Export Inventory"
-        panel.nameFieldStringValue = "installory-inventory.\(format.fileExtension)"
+        let sampleName = isDemoMode ? "sample-" : ""
+        panel.nameFieldStringValue = "installory-\(sampleName)inventory.\(format.fileExtension)"
         if let type = UTType(filenameExtension: format.fileExtension) {
             panel.allowedContentTypes = [type]
         }
