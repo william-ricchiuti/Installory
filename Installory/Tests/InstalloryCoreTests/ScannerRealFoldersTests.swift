@@ -430,4 +430,22 @@ struct ScannerRealFoldersTests {
         try home.write(".cargo/.crates2.json", #"{"installs":{"pair 1.0.0 (registry+x)":{"bins":["one","two"]}}}"#)
         #expect(try await crates(home).first?.sizeBytes == 4)
     }
+
+    @Test("App Store apps in subfolders and iPad apps are found")
+    func appStoreLayouts() async throws {
+        let home = try TemporaryHome()
+        try home.write("Applications/Work/Tool.app/Contents/_MASReceipt/receipt")
+        try home.write("Applications/Pad.app/Wrapper/iTunesMetadata.plist")
+        try home.write("Applications/Pad.app/Wrapper/Pad.app/Info.plist", """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.pad</string>
+        <key>CFBundleShortVersionString</key><string>3.2</string></dict></plist>
+        """)
+        try home.write("Applications/Other.app/Contents/Info.plist")
+        let found = try await MasScanner(
+            applicationDirectories: [home.url.appendingPathComponent("Applications")]
+        ).scan()
+        #expect(found.map(\.name) == ["Pad", "Tool"])
+        #expect(found.first?.version == "3.2")
+    }
 }
