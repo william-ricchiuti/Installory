@@ -625,38 +625,8 @@ struct AgentConfigFindingRules {
     }
 
     /// Returns a beginner-friendly explanation when an allow rule is broad.
-    static func broadRuleExplanation(_ rawRule: String) -> String? {
-        let rule = rawRule.trimmingCharacters(in: .whitespaces)
-        let anyCommand = "That lets the agent run any terminal command without asking — including deleting files or sending data off your Mac."
-        if ["Bash", "Bash(*)", "Bash(:*)", "Bash(**)", "Bash( *)"].contains(rule) {
-            return anyCommand
-        }
-        if ["WebFetch", "WebFetch(*)"].contains(rule) {
-            return "That lets the agent download any web page without asking. Web pages can contain hidden instructions that try to trick the AI; limiting it to specific sites, e.g. WebFetch(domain:docs.python.org), is safer."
-        }
-        guard rule.hasPrefix("Bash("), rule.hasSuffix(")") else { return nil }
-        let inner = String(rule.dropFirst(5).dropLast())
-        // Accept both the "cmd:*" and the newer "cmd *" / "cmd*" wildcard styles.
-        // An exact command without a wildcard is narrow by definition.
-        guard let suffix = [":*", " *", "*"].first(where: { inner.hasSuffix($0) }) else { return nil }
-        let program = String(inner.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
-        let explanations: [String: String] = [
-            "rm": "That lets the agent delete any file or folder without asking, and files removed this way don't go to the Trash.",
-            "sudo": "That lets the agent run commands as an administrator without asking, which can change system settings or anything else on your Mac.",
-            "curl": "That lets the agent download or upload anything on the internet without asking — including sending your files or keys somewhere.",
-            "wget": "That lets the agent download anything from the internet without asking.",
-            "sh": "That lets the agent run any shell script without asking, which is the same as allowing every command.",
-            "bash": "That lets the agent run any shell script without asking, which is the same as allowing every command.",
-            "zsh": "That lets the agent run any shell script without asking, which is the same as allowing every command.",
-            "eval": "That lets the agent run any command without asking, hidden inside eval.",
-            "python": "That lets the agent run any Python code without asking, which can do anything a command can.",
-            "python3": "That lets the agent run any Python code without asking, which can do anything a command can.",
-            "node": "That lets the agent run any JavaScript without asking, which can do anything a command can.",
-            "chmod": "That lets the agent change file permissions anywhere without asking, which can make private files readable or programs runnable.",
-            "git push": "That lets the agent publish code to your remote repositories without asking.",
-        ]
-        if program.isEmpty { return anyCommand }
-        return explanations[program]
+    static func broadRuleExplanation(_ rule: String) -> String? {
+        BroadRuleClassifier.explanation(for: rule)
     }
 
     static func eventDescription(_ event: String) -> String {
