@@ -41,7 +41,9 @@ struct PackageDetailView: View {
             }
         }
         .onChange(of: coordinator.note(for: package.id) ?? "") { old, new in
-            guard noteLoaded else { return }
+            // Loading or leaving sample data closes this view and swaps the notes.
+            // The draft must stay as typed then, because it is saved on the way out.
+            guard noteLoaded, coordinator.selectedPackage?.id == package.id else { return }
             noteDraft = AppCoordinator.noteDraft(noteDraft, savedNoteChangedFrom: old, to: new)
         }
         // Checked again when a folder is allowed or removed, or a scan ends.
