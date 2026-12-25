@@ -132,6 +132,55 @@ struct PermissionProfileCollector {
         UntrustedText.singleLine(AgentConfigSecretMasker.redactCommand(rule, maximumLength: 512))
     }
 
+    private static func hookCommand(_ command: String) -> String {
+        UntrustedText.singleLine(AgentConfigSecretMasker.redactCommand(joiningLines(command)))
+    }
+
+    /// A script of several lines as one line, with `;` where a new command
+    /// starts. With only a space there, every program after the first line
+    /// would read as a word of the first command.
+    static func joiningLines(_ script: String) -> String {
+        guard script.contains(where: \.isNewline) else { return script }
+        var result = ""
+        var quote: Character?
+        var isEscaped = false
+        var isComment = false
+        for character in script.trimmingCharacters(in: .whitespacesAndNewlines) {
+            if character.isNewline {
+                if isEscaped {
+                    // A backslash at the end of a line carries the command on.
+                    result.removeLast()
+                    result.append(" ")
+                } else if quote != nil {
+                    result.append(" ")
+                } else {
+                    while result.last?.isWhitespace == true { result.removeLast() }
+                    result += result.isEmpty || result.last.map(";&|({".contains) == true ? " " : "; "
+                }
+                isEscaped = false
+                isComment = false
+                continue
+            }
+            if isComment {
+                // An apostrophe in a comment doesn't open a quote.
+                result.append(character == "'" || character == "\"" ? "\u{2019}" : character)
+                continue
+            }
+            if !isEscaped {
+                if let open = quote {
+                    if character == open { quote = nil }
+                } else if character == "'" || character == "\"" {
+                    quote = character
+                } else if character == "#", result.last.map({ $0.isWhitespace || $0 == ";" }) ?? true {
+                    isComment = true
+                }
+            }
+            isEscaped = character == "\\" && !isEscaped && quote != "'"
+            result.append(character)
+        }
+        return result
+    }
+
     /// Parses `hooks: { Event: [ { matcher, hooks: [ { type, command } ] } ] }`.
     static func hooks(from value: Any?, limit: Int) -> [AgentHook] {
         guard let events = value as? [String: Any] else { return [] }
@@ -144,13 +193,13 @@ struct PermissionProfileCollector {
                 if let hooks = group["hooks"] as? [Any] {
                     for case let hook as [String: Any] in hooks {
                         if let command = AgentConfigJSON.string(hook["command"]) {
-                            commands.append(UntrustedText.singleLine(AgentConfigSecretMasker.redactCommand(command)))
+                            commands.append(hookCommand(command))
                         } else if let type = AgentConfigJSON.string(hook["type"]) {
                             commands.append("(\(type) hook)")
                         }
                     }
                 } else if let command = AgentConfigJSON.string(group["command"]) {
-                    commands.append(UntrustedText.singleLine(AgentConfigSecretMasker.redactCommand(command)))
+                    commands.append(hookCommand(command))
                 }
                 guard !commands.isEmpty else { continue }
                 result.append(AgentHook(event: event, matcher: matcher, commands: uniqued(commands)))

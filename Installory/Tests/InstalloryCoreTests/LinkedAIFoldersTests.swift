@@ -170,4 +170,38 @@ struct LinkedAIFoldersTests {
         #expect(audit(home, trace: trace).servers.count == 1)
         #expect(touched("Documents", in: home, trace) == [])
     }
+
+    // MARK: - Hooks
+
+    @Test("every program in a hook of several lines counts as used")
+    func hookLines() throws {
+        let script = """
+        # Don't skip this
+        FILE=$(jq -r .file)
+        if [ -n "$FILE" ]; then
+          shfmt -w \\
+            "$FILE"
+        fi
+        gum style 'two
+        lines' &&
+          fd .\r\nterminal-notifier -message hi
+
+        """
+        #expect(PermissionProfileCollector.joiningLines("a \\\n  b\n\nc '1\n2' |\nd") == "a    b; c '1 2' | d")
+        #expect(PermissionProfileCollector.joiningLines("jq .") == "jq .")
+
+        let json = try JSONSerialization.data(withJSONObject: [
+            "hooks": ["Stop": [["hooks": [["type": "command", "command": script]]]]],
+        ])
+        let home = try TemporaryHome()
+        try home.write(".claude/settings.json", String(decoding: json, as: UTF8.self))
+        let result = audit(home)
+        let command = try #require(result.permissionProfiles.first?.hooks.first?.commands.first)
+        #expect(command.split(whereSeparator: { $0.isNewline }).count == 1)
+        let uses = ProgramsInUse(audit: result)
+        for name in ["jq", "shfmt", "gum", "fd", "terminal-notifier"] {
+            #expect(uses.reason(for: testRow(.brew, name)) == "A hook in Claude Code uses it", "\(name)")
+        }
+        #expect(uses.reason(for: testRow(.brew, "lines")) == nil)
+    }
 }
