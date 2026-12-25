@@ -234,11 +234,13 @@ public struct AgentPromptBuilder: Sendable, Equatable {
         duplicateGroups: [DuplicateGroup],
         maxCharacters: Int = AgentPromptBuilder.defaultSetupMaxCharacters
     ) -> AgentPrompt {
-        let byManager = Dictionary(grouping: packages, by: \.manager)
-            .map { (manager: $0.key, count: $0.value.count) }
-            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.manager.rawValue < $1.manager.rawValue }
+        let counts: [PackageManager: Int] = Dictionary(grouping: packages, by: \.manager).mapValues { $0.count }
+        let byManager: [(key: PackageManager, value: Int)] = counts.sorted { left, right in
+            if left.value != right.value { return left.value > right.value }
+            return left.key.rawValue < right.key.rawValue
+        }
         var summary = ["Installed tools (\(packages.count) total):"]
-        summary += byManager.map { "- \(Self.managerName($0.manager)): \($0.count)" }
+        summary += byManager.map { "- \(Self.managerName($0.key)): \($0.value)" }
 
         if !duplicateGroups.isEmpty {
             summary.append("")

@@ -230,7 +230,8 @@ struct PackageSummaryTests {
             try without.save(db)
         }
         let fetched = try pool.read { db in try Package.fetchAll(db).sorted { $0.id < $1.id } }
-        #expect(fetched == [with, without].sorted { $0.id < $1.id })
+        let expected: [Package] = [with, without].sorted { $0.id < $1.id }
+        #expect(fetched == expected)
         #expect(fetched.first { $0.id == with.id }?.summary == "Does things")
 
         let columns = try pool.read { db in try db.columns(in: "packages").map(\.name) }

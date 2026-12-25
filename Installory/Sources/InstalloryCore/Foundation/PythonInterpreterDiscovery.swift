@@ -384,14 +384,14 @@ public struct PythonInterpreterDiscovery: Sendable {
                 let folder = links.personalFolder(containing: resolved)
                 return folder == nil || folder == personalResolvedRoot
             }
-            let projectDirectories = ([root] + cancellableDirectoryContents(at: root))
-                .map(\.standardizedFileURL)
-                .filter { isSameOrImmediateChild($0, of: root) }
-                .filter { child in
-                    let folder = links.personalFolder(containing: child)
-                    return folder == nil || folder == personalRoot
-                }
-                .sorted(by: { $0.path < $1.path })
+            var projectDirectories: [URL] = []
+            for listed in [root] + cancellableDirectoryContents(at: root) {
+                let child: URL = listed.standardizedFileURL
+                guard isSameOrImmediateChild(child, of: root) else { continue }
+                let folder = links.personalFolder(containing: child)
+                if folder == nil || folder == personalRoot { projectDirectories.append(child) }
+            }
+            projectDirectories.sort { $0.path < $1.path }
 
             for projectDirectory in projectDirectories {
                 guard !Task.isCancelled else { return [] }

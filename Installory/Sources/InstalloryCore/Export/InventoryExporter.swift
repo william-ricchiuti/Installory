@@ -63,21 +63,22 @@ public struct InventoryExporter: Sendable {
         let header = "manager,name,version,qualifier,install_path,installed_at,confidence,is_explicit,is_read_only,dependencies,size_bytes"
         let iso = ISO8601DateFormatter()
         let rows = packages.map { pkg -> String in
-            [
+            let installedAt: String = pkg.installedAt.map { iso.string(from: $0) } ?? ""
+            let size: String = pkg.sizeBytes.map { String($0) } ?? ""
+            let fields: [String] = [
                 pkg.manager.rawValue,
                 pkg.name,
                 pkg.version,
                 pkg.qualifier ?? "",
                 pkg.installPath?.path ?? "",
-                pkg.installedAt.map { iso.string(from: $0) } ?? "",
+                installedAt,
                 pkg.installedAtConfidence.rawValue,
                 pkg.isExplicit ? "true" : "false",
                 pkg.isReadOnly ? "true" : "false",
                 pkg.dependencies.joined(separator: ";"),
-                pkg.sizeBytes.map(String.init) ?? "",
+                size,
             ]
-            .map(csvCell)
-            .joined(separator: ",")
+            return fields.map(csvCell).joined(separator: ",")
         }
         return ([header] + rows).joined(separator: "\n") + "\n"
     }

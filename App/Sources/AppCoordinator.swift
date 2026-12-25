@@ -920,19 +920,12 @@ final class AppCoordinator {
         case .readOnly:
             remainsVisible = selectedPackage.isReadOnly && matchesSearch
         case .duplicates:
-            let duplicateIDs = Set(
-                duplicateGroups
-                    .filter { group in
-                        query.isEmpty || group.packages.contains { $0.matchesSearchQuery(query) }
-                    }
-                    .flatMap { $0.packages.map(\.id) }
-                    + multiLocationGroups
-                        .filter { group in
-                            query.isEmpty || group.packages.contains { $0.matchesSearchQuery(query) }
-                        }
-                        .flatMap { $0.packages.map(\.id) }
-            )
-            remainsVisible = duplicateIDs.contains(selectedPackage.id)
+            var groups: [[Package]] = duplicateGroups.map(\.packages)
+            groups += multiLocationGroups.map(\.packages)
+            remainsVisible = groups.contains { packages in
+                guard packages.contains(where: { $0.id == selectedPackage.id }) else { return false }
+                return query.isEmpty || packages.contains { $0.matchesSearchQuery(query) }
+            }
         case .orphans:
             remainsVisible = matchesSearch
                 && orphanedPackages.contains { $0.id == selectedPackage.id }

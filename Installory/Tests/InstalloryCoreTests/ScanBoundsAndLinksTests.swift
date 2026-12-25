@@ -237,6 +237,7 @@ struct ScanBoundsAndLinksTests {
         try home.link(".local/share/fnm/node-versions/current", to: ".local/share/fnm/node-versions/v22.2.0")
         let found = try await npm(home).scan().filter { $0.qualifier?.hasPrefix(home.url.path) == true }
         #expect(found.count == 4)
-        #expect(Set(found.compactMap { $0.installPath?.resolvingSymlinksInPath().path }).count == 4)
+        let paths: [String] = found.compactMap { $0.installPath?.resolvingSymlinksInPath().path }
+        #expect(Set(paths).count == 4)
     }
 }
