@@ -94,10 +94,15 @@ struct SidebarView: View {
                 }
             }
 
+            // The number counts tools under two package managers. The row also
+            // shows for one package in several places, which has no number.
             let duplicateCount = coordinator.duplicateGroups.count
-            if duplicateCount > 0 {
+            if duplicateCount > 0 || !coordinator.multiLocationGroups.isEmpty {
                 NavigationLink(value: SidebarSelection.duplicates) {
-                    Label("Duplicates (\(duplicateCount))", systemImage: "doc.on.doc")
+                    Label(
+                        duplicateCount > 0 ? "Duplicates (\(duplicateCount))" : "Duplicates",
+                        systemImage: "doc.on.doc"
+                    )
                 }
             }
 
@@ -162,6 +167,7 @@ struct SidebarView: View {
                     .help("Re-open the access panel for \(path)")
                 }
                 .selectionDisabled()
+                .contextMenu { removeAccessButton(path: path) }
             }
 
             // Active grants
@@ -182,9 +188,25 @@ struct SidebarView: View {
                             .foregroundStyle(.secondary)
                     }
                     .selectionDisabled()
+                    .help("\(dir.path)\nControl-click to remove access.")
+                    .contextMenu { removeAccessButton(path: dir.path) }
                 }
             }
         }
+    }
+
+    private func removeAccessButton(path: String) -> some View {
+        Button("Remove Access", systemImage: "minus.circle", role: .destructive) {
+            // The grant that covers the home folder also feeds install history,
+            // so take the route that stops a running history read first.
+            let homeGrant = coordinator.folderAccess.grantedPath(covering: UserHome.directory.path)
+            if path == homeGrant {
+                coordinator.revokeProvenanceAccess()
+            } else {
+                coordinator.folderAccess.remove(path: path)
+            }
+        }
+        .disabled(coordinator.isScanning)
     }
 
     // MARK: - Snapshots section
