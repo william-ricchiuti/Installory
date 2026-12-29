@@ -46,7 +46,7 @@ up, it writes a script for you to read and run yourself.
 Each finding says what it means, suggests a fix, and has a prompt you can copy
 for your AI assistant.
 
-![The AI Setup screen with sample data: a password written in a server's settings, a server set up differently in two places, and a broad permission](files/screenshots/app-store/3-ai-setup-top.png)
+![The AI Setup screen with sample data: a password written in a server's settings, and a server set up differently in two places](files/screenshots/app-store/3-ai-setup-top.png)
 
 ### Shows what's installed
 
