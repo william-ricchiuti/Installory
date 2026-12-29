@@ -176,7 +176,7 @@ public enum DemoData {
 
         // Potential conflict: Homebrew's black and the pipx black (listed above)
         // install the same formatter twice.
-        pkg(.brew, "python", version: "3.12.3",
+        pkg(.brew, "python@3.12", version: "3.12.3",
             path: "/opt/homebrew/Cellar/python@3.12/3.12.3",
             installedDaysAgo: 60, size: 72_000_000)
         pkg(.brew, "black", version: "24.8.0",

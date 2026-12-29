@@ -29,9 +29,10 @@ struct ProjectWorkspaceDiscovery {
 /// `Cargo.toml`, or a `*.xcodeproj` bundle. Only direct children of each root
 /// are inspected, so the walk is shallow, bounded, and read-only. No process
 /// is ever executed and nothing outside the granted roots is touched.
-/// When the granted root is the home folder, home itself is not a project and
-/// its personal folders (`PersonalFolders`) are skipped; Homebrew's folders are
-/// never projects.
+/// The home folder, and any folder above it, is never a project. Inside home,
+/// personal folders (`PersonalFolders`) and hidden folders are never opened:
+/// hidden folders there hold keys and sign-ins (`.ssh`, `.aws`) or tools
+/// (`.nvm`, `.pyenv`), not projects. Homebrew's folders are never projects.
 ///
 /// Workspaces are purely informational: the app never removes them.
 public struct ProjectWorkspaceScanner: Sendable {
@@ -58,6 +59,8 @@ public struct ProjectWorkspaceScanner: Sendable {
     private let limits: Limits
     private let directorySizeLimits: DirectorySizeLimits
     private let homeDirectory: URL
+    /// The home folder as given and with any links in its path followed.
+    private let homePaths: [[String]]
 
     /// Sizing budget for all project folders together. Project sizes are
     /// secondary information, so the whole project step gets at most 1.5 s of
@@ -119,7 +122,37 @@ public struct ProjectWorkspaceScanner: Sendable {
         self.directoryAccess = directoryAccess
         self.limits = limits
         self.directorySizeLimits = directorySizeLimits
-        self.homeDirectory = homeDirectory.standardizedFileURL
+        let home = homeDirectory.standardizedFileURL
+        self.homeDirectory = home
+        self.homePaths = [
+            home.pathComponents,
+            directoryAccess.resolvingSymlinks(at: home).standardizedFileURL.pathComponents,
+        ]
+    }
+
+    private enum HomeRelation {
+        case home
+        /// Home sits somewhere below this folder.
+        case aboveHome
+        /// A folder directly inside home.
+        case insideHome
+        case elsewhere
+    }
+
+    private func relationToHome(_ url: URL) -> HomeRelation {
+        let spellings = [
+            url.standardizedFileURL.pathComponents,
+            directoryAccess.resolvingSymlinks(at: url).standardizedFileURL.pathComponents,
+        ]
+        var isInside = false
+        for path in spellings {
+            for home in homePaths {
+                if path == home { return .home }
+                if home.starts(with: path) { return .aboveHome }
+                if path.count == home.count + 1, path.starts(with: home) { isInside = true }
+            }
+        }
+        return isInside ? .insideHome : .elsewhere
     }
 
     public func scan() async throws -> [ProjectWorkspace] {
@@ -131,17 +164,28 @@ public struct ProjectWorkspaceScanner: Sendable {
         // One budget for every project in this scan.
         var sizer = BoundedDirectorySizer(
             directoryAccess: directoryAccess,
-            limits: directorySizeLimits
+            limits: directorySizeLimits,
+            skipping: PersonalFolders.isSecretStore
         )
 
         for (rootIndex, root) in roots.enumerated() {
             try await checkpoint(rootIndex)
             // Homebrew's folders are a Git checkout, not a project of the user's.
             guard !PersonalFolders.isToolPrefix(root) else { continue }
+            guard !PersonalFolders.isSecretStore(root) else { continue }
             // With a home-folder grant, home itself is never a project and its
-            // personal folders (Documents, Desktop, Pictures, Library, …) are
-            // never opened.
-            let isHome = root.standardizedFileURL.path == homeDirectory.path
+            // personal folders (Documents, Desktop, Pictures, Library, …) and
+            // hidden folders are never opened.
+            let rootRelation = relationToHome(root)
+            let isHome = rootRelation == .home
+            // A tool's own folder that was granted for its packages, like ~/.nvm.
+            if rootRelation == .insideHome, root.lastPathComponent.hasPrefix(".") { continue }
+            // The folder home sits in (/Users) only holds people's home folders.
+            if let home = homePaths.last, rootRelation == .aboveHome,
+               directoryAccess.resolvingSymlinks(at: root).standardizedFileURL.pathComponents
+                == Array(home.dropLast()) {
+                continue
+            }
             let rootChildren: [URL]
             do {
                 rootChildren = try directoryAccess.contentsOfDirectory(at: root)
@@ -153,12 +197,20 @@ public struct ProjectWorkspaceScanner: Sendable {
 
             // The root itself may be a single project (the user granted it
             // directly); otherwise inspect each direct child directory.
-            var candidates: [URL] = isHome ? [] : [root]
+            var candidates: [URL] = rootRelation == .home || rootRelation == .aboveHome ? [] : [root]
             for child in rootChildren.sorted(by: {
                 $0.standardizedFileURL.path < $1.standardizedFileURL.path
             }) {
                 let standardized = child.standardizedFileURL
-                if isHome, PersonalFolders.isPersonal(standardized, home: homeDirectory) { continue }
+                let name = standardized.lastPathComponent
+                if isHome, name.hasPrefix(".") || PersonalFolders.isPersonalName(name) { continue }
+                if PersonalFolders.isSecretStore(standardized) { continue }
+                if rootRelation == .aboveHome {
+                    switch relationToHome(standardized) {
+                    case .home, .aboveHome: continue
+                    case .insideHome, .elsewhere: break
+                    }
+                }
                 guard let metadata = try? directoryAccess.metadata(at: standardized),
                       metadata.kind == .directory else { continue }
                 candidates.append(standardized)
@@ -192,7 +244,10 @@ public struct ProjectWorkspaceScanner: Sendable {
         let resolved = directoryAccess
             .resolvingSymlinks(at: candidate)
             .standardizedFileURL
-        guard Self.isContained(resolved, in: root) else { return nil }
+        // Compare like with like: the granted folder may itself be reached
+        // through a link.
+        let resolvedRoot = directoryAccess.resolvingSymlinks(at: root).standardizedFileURL
+        guard Self.isContained(resolved, in: resolvedRoot) else { return nil }
 
         let children: [URL]
         do {
@@ -240,6 +295,10 @@ public struct ProjectWorkspaceScanner: Sendable {
         let resolvedKind = kind ?? (hasGit ? .git : nil)
         guard let resolvedKind else { return nil }
 
+        for date in try recentWorkDates(in: candidate, children: children, hasGit: hasGit) {
+            if latestModification.map({ date > $0 }) ?? true { latestModification = date }
+        }
+
         try Task.checkCancellation()
         let measuredSize = try await sizer.measure(
             [.tree(candidate)],
@@ -258,6 +317,54 @@ public struct ProjectWorkspaceScanner: Sendable {
             sizeBytes: measuredSize,
             lastModifiedAt: latestModification ?? fallbackMtime
         )
+    }
+
+    /// Folders whose dates say nothing about the user's own work.
+    private static let generatedFolders: Set<String> = [
+        "node_modules", "target", "build", "dist", "out", "vendor", "Pods",
+        "DerivedData", "venv", "__pycache__", "coverage",
+    ]
+    private static let maximumDatedFolders = 12
+    private static let maximumDatedEntriesPerFolder = 200
+
+    /// Dates that show recent work the top-level listing misses. Editing
+    /// `src/components/App.tsx` changes neither `src` nor the project folder,
+    /// so this also looks at the files Git rewrites on every commit, checkout
+    /// and staging, and one level into the source folders.
+    private func recentWorkDates(
+        in project: URL,
+        children: [URL],
+        hasGit: Bool
+    ) throws -> [Date] {
+        var dates: [Date] = []
+        if hasGit {
+            for file in [".git/index", ".git/logs/HEAD", ".git/HEAD"] {
+                if let date = directoryAccess.modificationDate(at: project.appendingPathComponent(file)) {
+                    dates.append(date)
+                }
+            }
+        }
+        let sourceFolders = children
+            .map(\.standardizedFileURL)
+            .filter {
+                let name = $0.lastPathComponent
+                return !name.hasPrefix(".")
+                    && !Self.generatedFolders.contains(name)
+                    && (try? directoryAccess.metadata(at: $0))?.kind == .directory
+            }
+            .sorted { $0.path < $1.path }
+            .prefix(Self.maximumDatedFolders)
+        for folder in sourceFolders {
+            try Task.checkCancellation()
+            for entry in directoryAccess.directoryContentsOrEmpty(at: folder)
+                .prefix(Self.maximumDatedEntriesPerFolder)
+                where !entry.lastPathComponent.hasPrefix(".") {
+                if let date = directoryAccess.modificationDate(at: entry) {
+                    dates.append(date)
+                }
+            }
+        }
+        return dates
     }
 
     private func checkpoint(_ index: Int) async throws {

@@ -45,7 +45,7 @@ struct EditorExtensionScannerTests {
         #expect(package.manager == .editorExtension)
         #expect(package.id == "editorExtension:\(vscodeRoot.path):prettier-vscode")
         #expect(package.qualifier == vscodeRoot.path)
-        #expect(package.name == "prettier-vscode")
+        #expect(package.name == "esbenp.prettier-vscode")
         #expect(package.version == "10.1.0")
         #expect(package.installPath == dir)
         #expect(package.isExplicit)
@@ -63,7 +63,7 @@ struct EditorExtensionScannerTests {
         let packages = try await makeScanner(roots: [vscodeRoot], provider: provider).scan()
         let package = try #require(packages.first)
         #expect(package.name == "ms-python.python")
-        #expect(package.version == "")
+        #expect(package.version == "2024.4.1")
     }
 
     @Test("tags extensions under the Cursor root with the cursor qualifier")
@@ -79,7 +79,7 @@ struct EditorExtensionScannerTests {
         let packages = try await makeScanner(roots: [cursorRoot], provider: provider).scan()
         let package = try #require(packages.first)
         #expect(package.qualifier == cursorRoot.path)
-        #expect(package.name == "python")
+        #expect(package.name == "esbenp.python")
         #expect(package.version == "1.0.3")
     }
 
@@ -99,7 +99,7 @@ struct EditorExtensionScannerTests {
         }
 
         let packages = try await makeScanner(roots: [vscodeRoot], provider: provider).scan()
-        #expect(packages.map(\.name) == ["prettier-vscode"])
+        #expect(packages.map(\.name) == ["esbenp.prettier-vscode"])
     }
 
     @Test("ignores plain files directly inside the extensions root")

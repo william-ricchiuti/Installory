@@ -3,6 +3,9 @@ import Foundation
 /// Scans Homebrew formulae and casks by reading `INSTALL_RECEIPT.json` files
 /// directly from the Cellar and Caskroom directories under each Homebrew prefix.
 ///
+/// Casks installed before Homebrew wrote cask receipts (mid 2024) are read from
+/// the copy of the cask file that Homebrew keeps for them.
+///
 /// No `brew` invocation is made. The receipt files are the authoritative source
 /// of truth for install time, explicit/dependency status, and runtime dependencies.
 public struct BrewScanner: PackageScanner, Sendable {
@@ -64,7 +67,15 @@ public struct BrewScanner: PackageScanner, Sendable {
                 sizer: &sizer
             )
             let found = formulae + casks
-            packages += found.filter { seen.insert($0.id).inserted }
+            for package in found {
+                if seen.insert(package.id).inserted {
+                    packages.append(package)
+                } else if let index = packages.firstIndex(where: { $0.id == package.id }) {
+                    // The second copy has no row of its own, but what it needs
+                    // is still in use.
+                    packages[index] = packages[index].addingDependencies(package.dependencies)
+                }
+            }
         }
         try Task.checkCancellation()
         try denials.throwIfNothingFoundBecauseDenied(foundNothing: packages.isEmpty)
@@ -91,6 +102,9 @@ public struct BrewScanner: PackageScanner, Sendable {
             try Task.checkCancellation()
             let pkgName = nameDir.lastPathComponent
             guard !pkgName.hasPrefix(".") else { continue }
+            // After a rename Homebrew leaves a link under the old name.
+            // It skips links here itself; following one lists the package twice.
+            guard (try? directoryAccess.metadata(at: nameDir))?.kind != .symbolicLink else { continue }
 
             let versionDirs: [URL]
             do {
@@ -120,14 +134,15 @@ public struct BrewScanner: PackageScanner, Sendable {
                 let version = versionDir.lastPathComponent
                 guard !version.hasPrefix(".") else { continue }
                 let receiptURL = versionDir.appendingPathComponent("INSTALL_RECEIPT.json")
-                guard let receipt = readReceipt(at: receiptURL) ?? sharedReceipt else {
-                    continue
-                }
+                guard let receipt = readReceipt(at: receiptURL) 
+                    ?? sharedReceipt
+                    ?? (manager == .brewCask ? savedCaskFile(in: nameDir, version: version) : nil)
+                else { continue }
                 candidates.append((versionDir: versionDir, receipt: receipt))
             }
 
             guard let best = pickLatest(candidates) else { continue }
-            packages.append(try await makePackage(
+            let package = try await makePackage(
                 name: pkgName,
                 version: best.versionDir.lastPathComponent,
                 installPath: best.versionDir,
@@ -135,6 +150,10 @@ public struct BrewScanner: PackageScanner, Sendable {
                 manager: manager,
                 scannerRoot: root,
                 sizer: &sizer
+            )
+            // An older version kept beside the newest may need other formulae.
+            packages.append(package.addingDependencies(
+                candidates.flatMap(\.receipt.dependencyNames)
             ))
         }
         try Task.checkCancellation()
@@ -171,6 +190,23 @@ public struct BrewScanner: PackageScanner, Sendable {
         directoryAccess.modificationDate(at: versionDir.appendingPathComponent("INSTALL_RECEIPT.json"))
             ?? directoryAccess.modificationDate(at: versionDir)
             ?? .distantPast
+    }
+
+    /// Stands in for the receipt of a cask that was installed before Homebrew
+    /// wrote them. Homebrew goes by
+    /// `.metadata/<version>/<timestamp>/Casks/<token>.json` (or `.rb`) to tell
+    /// that such a cask is installed. The JSON form also names its app and what
+    /// it depends on; the Ruby form isn't read.
+    private func savedCaskFile(in nameDir: URL, version: String) -> InstallReceipt? {
+        let timestamps = directoryAccess.directoryContentsOrEmpty(
+            at: nameDir.appendingPathComponent(".metadata/\(version)", isDirectory: true)
+        ).sorted(by: { $0.path > $1.path })
+        for timestamp in timestamps {
+            let file = timestamp.appendingPathComponent("Casks/\(nameDir.lastPathComponent)")
+            if let receipt = readReceipt(at: file.appendingPathExtension("json")) { return receipt }
+            if directoryAccess.fileExists(at: file.appendingPathExtension("rb")) { return .unknown }
+        }
+        return nil
     }
 
     /// Reads and parses a receipt with a size bound. Returns nil when the file
@@ -226,7 +262,7 @@ public struct BrewScanner: PackageScanner, Sendable {
             version: version,
             installPath: installPath,
             installedAt: installedAt,
-            installedAtConfidence: .high,
+            installedAtConfidence: installedAt == nil ? .low : .high,
             sizeBytes: sizeBytes,
             isExplicit: isExplicit,
             isReadOnly: false,
@@ -267,6 +303,32 @@ public struct BrewScanner: PackageScanner, Sendable {
             && !path.contains("/")
             && !path.contains("\\")
             && !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+}
+
+private extension Package {
+    /// A copy that also lists `names` among its dependencies.
+    func addingDependencies(_ names: [String]) -> Package {
+        var merged = dependencies
+        for name in names where !merged.contains(name) { merged.append(name) }
+        guard merged.count != dependencies.count else { return self }
+        return Package(
+            id: id,
+            manager: manager,
+            qualifier: qualifier,
+            name: name,
+            version: version,
+            installPath: installPath,
+            installedAt: installedAt,
+            installedAtConfidence: installedAtConfidence,
+            sizeBytes: sizeBytes,
+            isExplicit: isExplicit,
+            isReadOnly: isReadOnly,
+            dependencies: merged,
+            artifactPaths: artifactPaths,
+            lastSeen: lastSeen,
+            summary: summary
+        )
     }
 }
 
@@ -312,6 +374,16 @@ struct InstallReceipt {
     /// User-data paths a cask's `zap` stanza would trash.
     let zapTrashPaths: [String]
 
+    /// An installed package about which nothing else is recorded.
+    static let unknown = InstallReceipt(
+        time: nil,
+        installedOnRequest: nil,
+        installedAsDependency: nil,
+        dependencyNames: [],
+        appPaths: [],
+        zapTrashPaths: []
+    )
+
     var artifactPaths: [String]? {
         let paths = appPaths + zapTrashPaths
         return paths.isEmpty ? nil : paths
@@ -339,7 +411,7 @@ struct InstallReceipt {
             time: (root["time"] as? NSNumber)?.doubleValue,
             installedOnRequest: bool(root["installed_on_request"]),
             installedAsDependency: bool(root["installed_as_dependency"]),
-            dependencyNames: dependencyNames(root["runtime_dependencies"]),
+            dependencyNames: dependencyNames(root["runtime_dependencies"] ?? root["depends_on"]),
             appPaths: apps,
             zapTrashPaths: zap
         )
@@ -355,8 +427,11 @@ struct InstallReceipt {
             entries = (dictionary["formula"] as? [Any] ?? []) + (dictionary["cask"] as? [Any] ?? [])
         }
         var names: [String] = []
-        for case let entry as [String: Any] in entries {
-            guard let fullName = entry["full_name"] as? String, !fullName.isEmpty else { continue }
+        for entry in entries {
+            // Receipts hold objects with a `full_name`; a cask file's
+            // `depends_on` holds plain names.
+            guard let fullName = entry as? String ?? (entry as? [String: Any])?["full_name"] as? String,
+                  !fullName.isEmpty else { continue }
             let name = fullName.components(separatedBy: "/").last ?? fullName
             if !name.isEmpty, !names.contains(name) { names.append(name) }
         }

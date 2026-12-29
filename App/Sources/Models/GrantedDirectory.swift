@@ -15,23 +15,18 @@ struct GrantedDirectory: Identifiable, Sendable {
 
     var managersUnlocked: String {
         let home = UserHome.directory.path
-        if path.hasPrefix("/opt/homebrew") || path.hasPrefix("/usr/local") {
-            return "Homebrew, pip, npm, RubyGems"
-        } else if path.hasPrefix("\(home)/.pyenv") {
-            return "pip"
-        } else if path.hasPrefix("\(home)/.nvm") || path.hasPrefix("\(home)/.volta") {
-            return "npm"
-        } else if path.hasPrefix("\(home)/.local/share/pipx") {
-            return "pipx"
-        } else if path.hasPrefix("\(home)/.local/share/uv") {
-            return "uv tools, pip"
-        } else if path.hasPrefix("\(home)/.cargo") {
-            return "Cargo"
-        } else if path.hasPrefix("\(home)/.rbenv") || path.hasPrefix("\(home)/.gem") {
-            return "RubyGems"
-        } else if path == "/Applications" || path.hasPrefix("\(home)/Applications") {
-            return "Mac App Store"
+        // The known tool folder that is, or holds, this one. Whole folder names
+        // are compared, so `~/.gemini` isn't taken for `~/.gem`.
+        let known = CanonicalDirectory.all(isAppleSilicon: true)
+        if let path = GrantedPathResolver.deepestCoveringPath(for: path, among: known.map(\.path)),
+           let directory = known.first(where: { $0.path == path }) {
+            // "Homebrew, Homebrew Cask" says the same thing twice.
+            return directory.managers.filter { $0 != .brewCask }.map(\.displayName).joined(separator: ", ")
         }
-        return "All managers"
+        // Only a folder that holds the home folder can show every tool in it.
+        if GrantedPathResolver.deepestCoveringPath(for: home, among: [path]) != nil {
+            return "Every tool in your home folder"
+        }
+        return "Projects and tools inside it"
     }
 }

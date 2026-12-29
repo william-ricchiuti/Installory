@@ -45,22 +45,63 @@ struct GuidanceCheckupTests {
         #expect(one.detail.hasPrefix("One tool is installed twice"))
     }
 
-    @Test("Installed tools: harmless duplicates are good with a review action")
+    // Changed: this used to pin a green "none of the copies are clashing right
+    // now", which the app can't know (it doesn't see the Terminal's PATH).
+    @Test("Installed tools: duplicates that don't clash from here are not called good")
     func toolsBenignDuplicates() {
         let r = row(.installedTools, CheckupInput(packageCount: 50, duplicateGroupCount: 4))
-        #expect(r.status == .good)
+        #expect(r.status == .unknown)
         #expect(r.headline == "50 tools, 4 duplicates")
-        #expect(r.detail.contains("none of the copies are clashing"))
+        #expect(r.detail.contains("can't always tell which copy your Terminal runs"))
         #expect(r.actionTitle == "Review duplicates")
     }
 
-    @Test("Installed tools: good with home folder missing mentions the gap")
-    func toolsGoodWithGap() {
+    // Changed: this used to pin "good" with the home folder missing.
+    @Test("Installed tools: home folder missing is not fully checked, even with duplicates")
+    func toolsWithHomeGap() {
+        let both = row(.installedTools, CheckupInput(packageCount: 9, duplicateGroupCount: 1, coverageGaps: [.homeFolderNotGranted]))
+        #expect(both.status == .unknown)
+        #expect(both.action == .grantHomeAccess)
         let r = row(.installedTools, CheckupInput(packageCount: 1, coverageGaps: [.homeFolderNotGranted]))
-        #expect(r.status == .good)
+        #expect(r.status == .unknown)
         #expect(r.headline == "1 tool")
         #expect(r.detail.contains("grant access"))
         #expect(r.actionTitle == "Grant access")
+    }
+
+    @Test("A failed scan is named and never reported as good")
+    func failedScan() {
+        let input = CheckupInput(packageCount: 30, coverageGaps: [.other("npm"), .other("Homebrew"), .other("npm")])
+        let tools = row(.installedTools, input)
+        #expect(tools.status == .unknown)
+        #expect(tools.detail.contains("couldn't check npm and Homebrew"))
+        #expect(tools.action == .scan)
+        let space = row(.space, input)
+        #expect(space.status == .unknown)
+        #expect(space.headline != "Nothing to free up")
+        #expect(space.detail.contains("npm and Homebrew"))
+
+        let some = row(.space, CheckupInput(
+            packageCount: 30, reclaimableBytes: 5_000_000, safeToRemoveCount: 1, coverageGaps: [.other("npm")]
+        ))
+        #expect(some.status == .unknown)
+        #expect(some.detail.contains("couldn't check npm, so there may be more"))
+        // A real clash is still reported as one.
+        let clash = row(.installedTools, CheckupInput(
+            packageCount: 30, duplicateGroupCount: 1, highSeverityDuplicateCount: 1, coverageGaps: [.other("npm")]
+        ))
+        #expect(clash.status == .attention)
+    }
+
+    @Test("AI rows are not good while the home folder or a settings file wasn't read")
+    func aiRowsWithGaps() {
+        for input in [
+            CheckupInput(packageCount: 5, agentFindings: .init(), exposedSecretCount: 0, coverageGaps: [.homeFolderNotGranted]),
+            CheckupInput(packageCount: 5, agentFindings: .init(), exposedSecretCount: 0, unreadableSettingsFileCount: 1),
+        ] {
+            #expect(row(.aiTools, input).status == .unknown)
+            #expect(row(.secrets, input).status == .unknown)
+        }
     }
 
     @Test("Installed tools: clean, with and without review candidates")
@@ -68,7 +109,7 @@ struct GuidanceCheckupTests {
         let clean = row(.installedTools, CheckupInput(packageCount: 30))
         #expect(clean.status == .good)
         #expect(clean.headline == "30 tools")
-        #expect(clean.detail.contains("installed once"))
+        #expect(clean.detail.contains("No tool was found under two package managers"))
         #expect(clean.actionTitle == nil)
 
         let review = row(.installedTools, CheckupInput(packageCount: 30, reviewCandidateCount: 5))
@@ -97,7 +138,7 @@ struct GuidanceCheckupTests {
         let week = row(.aiTools, CheckupInput(packageCount: 5, aiInstalledThisWeekCount: 2))
         #expect(week.status == .unknown)
         #expect(week.headline == "2 tools added by AI this week")
-        #expect(week.actionTitle == "See this week's installs")
+        #expect(week.actionTitle == "See AI installs")
     }
 
     @Test("AI tools: high or medium findings need attention")
@@ -119,7 +160,7 @@ struct GuidanceCheckupTests {
         let week = row(.aiTools, CheckupInput(packageCount: 5, aiInstalledThisWeekCount: 4, agentFindings: .init(low: 2)))
         #expect(week.status == .good)
         #expect(week.headline == "4 tools added by AI this week")
-        #expect(week.actionTitle == "See this week's installs")
+        #expect(week.actionTitle == "See AI installs")
 
         let notes = row(.aiTools, CheckupInput(packageCount: 5, agentFindings: .init(low: 1)))
         #expect(notes.status == .good)
@@ -174,7 +215,7 @@ struct GuidanceCheckupTests {
 
         let unmeasured = row(.space, CheckupInput(packageCount: 10, reclaimableBytes: 0, safeToRemoveCount: 3))
         #expect(unmeasured.status == .unknown)
-        #expect(unmeasured.headline == "3 tools safe to remove")
+        #expect(unmeasured.headline == "3 tools probably fine to remove")
         #expect(unmeasured.detail.contains("haven't been measured"))
     }
 
@@ -184,6 +225,19 @@ struct GuidanceCheckupTests {
         #expect(r.status == .good)
         #expect(r.headline == "Nothing to free up")
         #expect(r.actionTitle == nil)
+    }
+
+    @Test("Space: a short list is not presented as the total, and unmeasured tools are not 'nothing'")
+    func spacePartialList() {
+        let top = row(.space, CheckupInput(
+            packageCount: 40, reclaimableBytes: 2_500_000_000, safeToRemoveCount: 5, totalSafeToRemoveCount: 12
+        ))
+        #expect(top.headline.hasPrefix("At least "))
+        #expect(top.detail.contains("top 5 of 12 tools"))
+
+        let unmeasured = row(.space, CheckupInput(packageCount: 40, safeToRemoveCount: 0, totalSafeToRemoveCount: 12))
+        #expect(unmeasured.status == .unknown)
+        #expect(unmeasured.headline == "12 tools probably fine to remove")
     }
 
     @Test("Space: small reclaimable is good, large needs attention; sizes use ByteCountFormatter")

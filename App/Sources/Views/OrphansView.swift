@@ -153,7 +153,7 @@ private struct OrphanRow: View {
                 if let qualifier = package.qualifier {
                     Text(qualifier)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
@@ -162,7 +162,7 @@ private struct OrphanRow: View {
             if let size = package.sizeBytes {
                 Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }

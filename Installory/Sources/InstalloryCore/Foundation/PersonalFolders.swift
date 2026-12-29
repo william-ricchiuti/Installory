@@ -13,7 +13,21 @@ enum PersonalFolders {
     static let names: Set<String> = [
         "Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music",
         "Library", "Public", "Applications", ".Trash",
+        ".mozilla", ".thunderbird",
+        "Dropbox", "Google Drive", "Box", "Box Sync",
     ]
+
+    /// Folders that hold keys, passwords or sign-ins, wherever they are.
+    static let secretNames: Set<String> = [
+        ".ssh", ".gnupg", ".password-store", ".aws", ".azure", ".gcloud",
+        ".kube", ".docker", ".1password", ".op", ".secrets", ".keychain",
+    ]
+
+    /// Cloud folders macOS or the sync app names after an account or a date,
+    /// such as "OneDrive - Contoso" or "iCloud Drive (Archive)".
+    static let namePrefixes = ["onedrive", "icloud drive", "dropbox (", "google drive"]
+
+    private static let loweredNames = Set(names.map { $0.lowercased() })
 
     /// Library bundles that may sit anywhere directly under home.
     static let bundleSuffixes = [".photoslibrary", ".photolibrary", ".musiclibrary", ".tvlibrary"]
@@ -24,10 +38,22 @@ enum PersonalFolders {
         guard standardized.deletingLastPathComponent().standardizedFileURL.path == home.standardizedFileURL.path else {
             return false
         }
-        let name = standardized.lastPathComponent
-        if names.contains(name) { return true }
+        return isPersonalName(standardized.lastPathComponent)
+    }
+
+    /// True when a folder called `name` directly inside the home folder is
+    /// personal. Use this when the caller already knows the parent is home.
+    static func isPersonalName(_ name: String) -> Bool {
         let lowered = name.lowercased()
-        return bundleSuffixes.contains { lowered.hasSuffix($0) }
+        return loweredNames.contains(lowered)
+            || secretNames.contains(lowered)
+            || namePrefixes.contains { lowered.hasPrefix($0) }
+            || bundleSuffixes.contains { lowered.hasSuffix($0) }
+    }
+
+    /// True for a folder that holds keys, passwords or sign-ins.
+    static func isSecretStore(_ url: URL) -> Bool {
+        secretNames.contains(url.lastPathComponent.lowercased())
     }
 
     /// Roots whose contents are never projects: Homebrew's own folders, which

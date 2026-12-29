@@ -221,8 +221,16 @@ struct RootView: View {
                     .disabled(coordinator.packages.isEmpty || coordinator.isScanning)
 
                     Menu {
+                        Button("Save This Setup\u{2026}", systemImage: "square.and.arrow.down") {
+                            Task { await coordinator.saveSetup() }
+                        }
+                        .disabled(coordinator.packages.isEmpty || coordinator.isScanning)
                         Button("Import Saved Setup\u{2026}", systemImage: "arrow.down.doc") {
-                            Task { await coordinator.pickBaselineFile() }
+                            Task {
+                                if await coordinator.pickBaselineFile() {
+                                    showingBaselineCompare = true
+                                }
+                            }
                         }
                         .disabled(coordinator.packages.isEmpty)
                         if coordinator.baselinePayload != nil {
@@ -308,7 +316,12 @@ struct RootView: View {
             BaselineCompareView()
                 .environment(coordinator)
         }
-        .actionErrorAlert(coordinator: coordinator)
+        // A window can't show an alert over its own sheet, so the guide and the
+        // comparison show errors themselves while they are open.
+        .actionErrorAlert(
+            coordinator: coordinator,
+            isActive: coordinator.onboardingCompleted && !showingBaselineCompare
+        )
     }
 
     // MARK: - Destinations
@@ -386,11 +399,11 @@ private struct ClipboardNoticeView: View {
 extension View {
     /// Surfaces a failed user-initiated action (export, manual snapshot) as an alert.
     /// Applied wherever those actions can be triggered — the main window and Settings.
-    func actionErrorAlert(coordinator: AppCoordinator) -> some View {
+    func actionErrorAlert(coordinator: AppCoordinator, isActive: Bool = true) -> some View {
         alert(
             "Something didn\u{2019}t work",
             isPresented: Binding(
-                get: { coordinator.actionError != nil },
+                get: { isActive && coordinator.actionError != nil },
                 set: { if !$0 { coordinator.dismissActionError() } }
             )
         ) {

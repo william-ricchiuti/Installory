@@ -69,6 +69,9 @@ struct MiniTOMLParser {
     private var root: [String: TOMLValue] = [:]
     private var currentTable: [PathStep] = []
     private var issues = 0
+    /// Set after a table header that couldn't be read: the keys under it belong
+    /// to an unknown table, not to the one before it.
+    private var isTableUnknown = false
     private var headerCount = 0
     /// Bounds value nesting (arrays/inline tables) and, with
     /// `maximumKeysPerPath`, the depth of every recursive tree mutation. Key
@@ -109,6 +112,7 @@ struct MiniTOMLParser {
                 }
                 headerCount += 1
                 succeeded = parseHeader()
+                isTableUnknown = !succeeded
             } else {
                 succeeded = parseKeyValueLine()
             }
@@ -187,6 +191,7 @@ struct MiniTOMLParser {
         skipInlineWhitespace()
         guard let value = parseValue(depth: 0) else { return false }
         guard expectEndOfLine() else { return false }
+        guard !isTableUnknown else { return true }
         let parentSteps = currentTable + keys.dropLast().map { PathStep.key($0) }
         // Headers and keys are each capped, so this always holds; it keeps the
         // recursion in `mutate` bounded even if those caps change.
@@ -334,7 +339,9 @@ struct MiniTOMLParser {
             skipInlineWhitespace()
             guard consume("=") else { return nil }
             skipInlineWhitespace()
-            guard let value = parseValue(depth: depth + 1) else { return nil }
+            // Every dotted key is a level too: 32 tables of 32 keys each would
+            // build a tree deep enough to overflow the stack when it is read.
+            guard let value = parseValue(depth: depth + keys.count) else { return nil }
             Self.mutate(&table, steps: keys.dropLast().map { PathStep.key($0) }[...]) { inner in
                 inner[keys[keys.count - 1]] = value
             }
@@ -485,6 +492,7 @@ struct MiniTOMLParser {
         case "e": return "\u{1B}"
         case "\"": return "\""
         case "\\": return "\\"
+        case "x": return parseUnicodeEscape(length: 2)
         case "u": return parseUnicodeEscape(length: 4)
         case "U": return parseUnicodeEscape(length: 8)
         default: return nil

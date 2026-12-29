@@ -89,9 +89,13 @@ struct DuplicatesView: View {
                             duplicateGroupSection(entry)
                         }
                     } header: {
-                        Label("These can cause the wrong version to run",
-                              systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                        Label {
+                            Text("These can cause the wrong version to run")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        }
                     }
                 }
 
@@ -102,9 +106,13 @@ struct DuplicatesView: View {
                             duplicateGroupSection(entry)
                         }
                     } header: {
-                        Label("Possible conflicts \u{2014} worth reviewing",
-                              systemImage: "questionmark.circle")
-                            .foregroundStyle(.orange)
+                        Label {
+                            Text("Possible conflicts \u{2014} worth reviewing")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "questionmark.circle")
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
 
@@ -269,14 +277,14 @@ private struct DuplicateInstallRow: View {
                 if let qualifier = package.qualifier {
                     Text(qualifier)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
                 if let path = package.installPath {
                     Text(path.path)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
@@ -305,14 +313,14 @@ private struct MultiLocationInstallRow: View {
                 if let qualifier = package.qualifier {
                     Text(qualifier)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
                 if let path = package.installPath {
                     Text(path.path)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
@@ -336,7 +344,8 @@ private struct PathStandingBadge: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.green.opacity(0.15))
-                .foregroundStyle(Color.green)
+                // Green text on this tint is about 2:1; the tint carries the color.
+                .foregroundStyle(.primary)
                 .clipShape(Capsule())
                 .help("This copy runs when you type the command (based on the PATH Installory saw at launch)")
 

@@ -124,8 +124,12 @@ struct OnboardingViewTests {
         }
         // The home grant is broad, so the copy promises what Installory's code
         // opens rather than claiming it "never reads" anything.
-        #expect(OnboardingReadsCopy.neverReadsLead == "Installory only opens the folders listed under Reads. It doesn\u{2019}t open:")
-        #expect(OnboardingReadsCopy.neverReadsLead.contains(OnboardingReadsCopy.readsTitle))
+        #expect(OnboardingReadsCopy.neverReadsLead == "It doesn\u{2019}t open:")
+        // Project folders in home are opened too, so the page has to say so.
+        #expect(reads.contains("Project folders directly in your home folder"))
+        // Library is easy to take for private, so say which parts are read.
+        #expect(reads.contains("~/Library (Claude Desktop, VS Code, pipx, fnm, pnpm)"))
+        #expect(reads.contains("~/.codeium/windsurf"))
         #expect(OnboardingReadsCopy.neverReadsTitle == "Doesn\u{2019}t open")
         #expect(!OnboardingReadsCopy.neverReadsTitle.lowercased().contains("never"))
     }
@@ -156,7 +160,8 @@ struct OnboardingViewTests {
     @Test("Done summary reflects grants and history")
     func doneSummary() {
         let none = OnboardingFinish.summary(homeGranted: false, homebrewGranted: false, anyGrant: false, historyOn: false)
-        #expect(none.contains("Settings"))
+        #expect(none.contains("Add Folder in the sidebar"))
+        #expect(!none.contains("Settings"))
 
         let full = OnboardingFinish.summary(homeGranted: true, homebrewGranted: true, anyGrant: true, historyOn: true)
         #expect(full.contains("AI tools"))

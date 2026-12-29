@@ -35,6 +35,13 @@ struct PackageTableView: View {
                         .lineLimit(1)
                         .help(package.name)
                         .accessibilityLabel("Package name \(package.name)")
+                    if coordinator.isPinned(package.id) {
+                        Image(systemName: "pin.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Pinned — floats to the top of the list")
+                            .accessibilityLabel("Pinned")
+                    }
                 }
             }
             .width(min: 160, ideal: 240)

@@ -68,6 +68,50 @@ struct PackageSummaryTests {
         #expect(store.descriptionOrFallback(for: row(.brew, "zz")) == DescriptionStore.fallback(for: .brew))
     }
 
+    @Test("An npm or Python package's own text wins over the list, which only knows the name")
+    func ownManifestTextPreferred() {
+        let store = DescriptionStore(raw: ["npm:utils": "Someone else's utilities", "pip:utils": "A grab-bag"])
+        #expect(store.descriptionOrFallback(for: row(.npm, "utils", summary: "Our team's\n build helpers"))
+            == "Our team's build helpers")
+        #expect(store.descriptionOrFallback(for: row(.pip, "utils", summary: "Our data helpers")) == "Our data helpers")
+        #expect(store.descriptionOrFallback(for: row(.npm, "private-tool", summary: "Internal deploy tool"))
+            == "Internal deploy tool")
+    }
+
+    @Test(
+        "Unusable manifest text falls back to the list, then to the generic line",
+        arguments: [
+            "", " . ", "TODO", "Add your description here", "https://example.com/x",
+            "[![ci](https://x/b.svg)](https://x)", "<p align=\"center\"><img src=\"x\"></p>",
+        ]
+    )
+    func unusableManifestText(text: String) {
+        let store = DescriptionStore(raw: ["npm:known": "From the list"])
+        #expect(store.descriptionOrFallback(for: row(.npm, "known", summary: text)) == "From the list")
+        #expect(store.descriptionOrFallback(for: row(.npm, "other", summary: text))
+            == DescriptionStore.fallback(for: .npm))
+    }
+
+    @Test("Long manifest text is cut between words")
+    func longManifestText() throws {
+        let text = String(repeating: "word ", count: 60)
+        let result = try #require(DescriptionStore.usableManifestText(text))
+        #expect(result.count <= 201)
+        #expect(result.hasSuffix("word\u{2026}"))
+    }
+
+    @Test("Cargo tools use the Homebrew text only when they are the same program")
+    func cargoUsesHomebrewText() {
+        let store = DescriptionStore(raw: [
+            "brew:ripgrep": "Search tool", "brew:fd": "Find files", "brew:cargo-edit": "Manage dependencies",
+            "brew:tree": "Display directories as trees",
+        ])
+        #expect(store.description(for: .cargo, name: "ripgrep") == "Search tool")
+        #expect(store.description(for: .cargo, name: "fd-find") == "Find files")
+        #expect(store.description(for: .cargo, name: "cargo-edit") == "Manage dependencies")
+        #expect(store.description(for: .cargo, name: "tree") == nil)
+    }
+
     @Test("Well-known agent CLIs have corpus-independent descriptions")
     func knownAgentClis() {
         let store = DescriptionStore()
@@ -136,7 +180,7 @@ struct PackageSummaryTests {
         }
         let packages = try await EditorExtensionScanner(extensionRoots: [root], directoryAccess: provider).scan()
         let byName = Dictionary(uniqueKeysWithValues: packages.map { ($0.name, $0) })
-        #expect(byName["prettier-vscode"]?.summary == "Code formatter using prettier")
+        #expect(byName["esbenp.prettier-vscode"]?.summary == "Code formatter using prettier")
         #expect(byName["only-name"]?.summary == "Only Name")
     }
 
@@ -186,7 +230,8 @@ struct PackageSummaryTests {
             try without.save(db)
         }
         let fetched = try pool.read { db in try Package.fetchAll(db).sorted { $0.id < $1.id } }
-        #expect(fetched == [with, without].sorted { $0.id < $1.id })
+        let expected: [Package] = [with, without].sorted { $0.id < $1.id }
+        #expect(fetched == expected)
         #expect(fetched.first { $0.id == with.id }?.summary == "Does things")
 
         let columns = try pool.read { db in try db.columns(in: "packages").map(\.name) }

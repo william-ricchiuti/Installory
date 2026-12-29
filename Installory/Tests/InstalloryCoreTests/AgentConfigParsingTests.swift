@@ -95,7 +95,9 @@ struct AgentConfigTOMLTests {
         let result = MiniTOMLParser.parse(toml)
         #expect(result.issues == 3)
         #expect(result.root["good"] == .integer(1))
-        #expect(result.root["also_good"] == .string("yes"))
+        // Changed: a key under a header that can't be read belongs to an unknown
+        // table, so it must not show up as a top-level setting.
+        #expect(result.root["also_good"] == nil)
         #expect(result.root["mcp_servers"]?.tableValue?["x"]?.tableValue?["command"] == .string("npx"))
     }
 }
@@ -134,7 +136,7 @@ struct AgentConfigTOMLLimitTests {
         #expect(result.issues == 3)
         #expect(result.root["before"] == .integer(1))
         #expect(result.root["ok"]?.tableValue?["after"] == .integer(2))
-        // `x = 1` lands at the root because its header was rejected.
+        // `x = 1` is dropped because its header was rejected.
         #expect(result.root["a"] == nil)
     }
 

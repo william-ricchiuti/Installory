@@ -28,6 +28,7 @@ public enum Migrations {
         migrator.registerMigration("v4_package_summary", migrate: v4PackageSummary)
         migrator.registerMigration("v5_provenance_file_cache", migrate: v5ProvenanceFileCache)
         migrator.registerMigration("v6_redact_stored_history", migrate: v6RedactStoredHistory)
+        migrator.registerMigration("v7_keep_only_install_commands", migrate: v7KeepOnlyInstallCommands)
         return migrator
     }
 
@@ -167,6 +168,99 @@ public enum Migrations {
             )
         }
         try db.execute(sql: "DELETE FROM provenance_file_cache")
+    }
+
+    /// 1.6.2: Install History keeps only the install command itself, not the
+    /// whole command line around it, which could hold passwords. Also drops
+    /// stored credits for commands that ran after the package was already there,
+    /// and clears the per-file cache so logs are read again with today's rules.
+    ///
+    /// Saved snapshots keep everything except sign-ins inside addresses, which
+    /// 1.6.1 stored for Cargo packages from private Git servers and registries.
+    /// Touches no other table.
+    private static func v7KeepOnlyInstallCommands(_ db: GRDB.Database) throws {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT e.package_id, e.payload, p.name, p.manager
+            FROM provenance_evidence e LEFT JOIN packages p ON p.id = e.package_id
+            """)
+        for row in rows {
+            let packageID: String = row["package_id"]
+            if let evidence = try? ProvenanceEvidence(row: row),
+               let name = row["name"] as String?,
+               let manager = (row["manager"] as String?).flatMap(PackageManager.init(rawValue:)) {
+                let cleaned = evidence.cleanedForStorage(packageName: name, manager: manager)
+                if cleaned.packageId == packageID {
+                    try cleaned.update(db)
+                    continue
+                }
+            }
+            // One row that can't be decoded makes loading all of them fail, so
+            // it is dropped; it is found again if the logs still show it.
+            guard (try? ProvenanceEvidence(row: row)) != nil else {
+                try db.execute(sql: "DELETE FROM provenance_evidence WHERE package_id = ?", arguments: [packageID])
+                continue
+            }
+            // From a package manager this version doesn't know: blank its free text.
+            let payload: String = row["payload"]
+            let object = payload.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+            let text = object
+                .flatMap { try? JSONSerialization.data(withJSONObject: blankingCommands($0)) }
+                .flatMap { String(data: $0, encoding: .utf8) }
+            try db.execute(
+                sql: "UPDATE provenance_evidence SET payload = ? WHERE package_id = ?",
+                arguments: [text ?? "{}", packageID]
+            )
+        }
+        try db.execute(sql: "DELETE FROM provenance_file_cache")
+        try removeSignInsFromSnapshots(db)
+    }
+
+    /// Works on the raw JSON, so package managers and fields this version doesn't
+    /// know are kept. Rows without a sign-in, and rows that aren't readable, stay
+    /// exactly as they are.
+    private static func removeSignInsFromSnapshots(_ db: GRDB.Database) throws {
+        // One at a time: a payload can hold thousands of packages.
+        let rowIDs = try Int64.fetchAll(db, sql: """
+            SELECT rowid FROM snapshots WHERE typeof(payload) = 'text' AND instr(payload, '@') > 0
+            """)
+        for rowID in rowIDs {
+            guard let payload = try String.fetchOne(
+                      db, sql: "SELECT payload FROM snapshots WHERE rowid = ?", arguments: [rowID]
+                  ),
+                  let managers = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any]
+            else { continue }
+            var changed = false
+            let cleaned = managers.mapValues { value -> Any in
+                guard let packages = value as? [Any] else { return value }
+                return packages.map { entry -> Any in
+                    guard var package = entry as? [String: Any],
+                          let address = package["qualifier"] as? String else { return entry }
+                    let withoutSignIn = ExportText.withoutCredentials(address)
+                    guard withoutSignIn != address else { return entry }
+                    changed = true
+                    package["qualifier"] = withoutSignIn
+                    return package
+                }
+            }
+            guard changed,
+                  let data = try? JSONSerialization.data(withJSONObject: cleaned),
+                  let text = String(data: data, encoding: .utf8) else { continue }
+            try db.execute(sql: "UPDATE snapshots SET payload = ? WHERE rowid = ?", arguments: [text, rowID])
+        }
+    }
+
+    private static func blankingCommands(_ value: Any) -> Any {
+        if var dictionary = value as? [String: Any] {
+            for (key, nested) in dictionary {
+                let isCommand = ["bashInvocation", "command", "firstUserMessage"].contains(key) && nested is String
+                dictionary[key] = isCommand ? "" : blankingCommands(nested)
+            }
+            return dictionary
+        }
+        if let array = value as? [Any] {
+            return array.map(blankingCommands)
+        }
+        return value
     }
 
     private static func removingFirstUserMessage(_ value: Any) -> Any {

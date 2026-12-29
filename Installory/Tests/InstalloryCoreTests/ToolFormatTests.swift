@@ -69,7 +69,7 @@ struct ToolFormatTests {
         ).collect()
         let found = Set(records.map { "\($0.manager.rawValue):\($0.packageName)" })
         #expect(found == ["brew:wget", "npm:typescript"], "got \(found)")
-        #expect(records.first { $0.packageName == "wget" }?.context.bashInvocation == "cd /tmp && brew install wget")
+        #expect(records.first { $0.packageName == "wget" }?.context.bashInvocation == "brew install wget")
         #expect(records.allSatisfy { $0.context.sessionId == "s-new" })
     }
 

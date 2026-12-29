@@ -56,3 +56,22 @@ final class PermissionDenialRecorder: @unchecked Sendable {
         }
     }
 }
+
+/// True when `error`, or any error it wraps, says the item doesn't exist.
+/// Foundation reports a missing item with either of two codes, depending on
+/// which call found it missing.
+func isMissingItem(_ error: any Error) -> Bool {
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain,
+       nsError.code == CocoaError.Code.fileNoSuchFile.rawValue
+        || nsError.code == CocoaError.Code.fileReadNoSuchFile.rawValue {
+        return true
+    }
+    if nsError.domain == NSPOSIXErrorDomain, nsError.code == Int(ENOENT) {
+        return true
+    }
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? any Error {
+        return isMissingItem(underlying)
+    }
+    return false
+}

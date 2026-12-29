@@ -42,6 +42,9 @@ struct GeneratedScriptSamplesTests {
             package(.pip, "black", qualifier: "/Users/x/My Tools/venv/bin/python3"),
             package(.pip, "certifi", qualifier: "/opt/homebrew/opt/python@3.14/bin/python3.14"),
             package(.npm, "eslint", qualifier: "/opt/homebrew/lib/node_modules"),
+            package(.npm, "cowsay", qualifier: "/Users/x/.npm-global/lib/node_modules"),
+            package(.npm, "tsx", qualifier: "/Users/x/.volta/tools/image/packages/tsx/lib/node_modules"),
+            package(.npm, "zx", qualifier: "/Users/x/.bun/install/global/node_modules"),
             package(.pipx, "black", qualifier: "/Users/x/.local/share/pipx/venvs/black"),
             package(.uv, "ruff", qualifier: "/Users/x/.local/share/uv/tools/ruff"),
             package(.cargo, "ripgrep"),
@@ -61,6 +64,10 @@ struct GeneratedScriptSamplesTests {
             ("uninstall.sh", generator.generate(packages: samples).scriptText),
             ("trash.sh", generator.generate(packages: samples, strategy: .trash).scriptText),
             ("uninstall-with-denylist.sh", ScriptGenerator().generate(packages: samples).scriptText),
+            ("restore.sh", ReinstallScriptGenerator().generate(removing: samples).scriptText),
+            ("restore-from-trash.sh", ReinstallScriptGenerator().generate(
+                removing: samples, cleanup: generator.generate(packages: samples, strategy: .trash)
+            ).scriptText),
             ("empty.sh", generator.generate(packages: []).scriptText),
         ]
         for (name, text) in scripts {

@@ -77,9 +77,17 @@ public struct ShellHistoryCollector: Sendable {
         detector: InstallCommandDetector
     ) -> [ProvenanceEvidence.InstallCommandRecord] {
         var records: [ProvenanceEvidence.InstallCommandRecord] = []
+        // zsh writes a line break inside a command as a backslash at the end
+        // of the line; the command goes on in the next one.
+        var unfinished = ""
         UTF8LineReader.forEachLine(in: data) { rawLine in
             guard records.count < maximumShellHistoryRecords else { return false }
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if rawLine.hasSuffix("\\"), unfinished.count < 65_536 {
+                unfinished += rawLine.dropLast() + "\n"
+                return true
+            }
+            let line = (unfinished + rawLine).trimmingCharacters(in: .whitespaces)
+            unfinished = ""
             guard !line.isEmpty else { return true }
             let (command, timestamp) = zshLineComponents(line)
             guard !detector.detect(command).isEmpty else { return true }
@@ -144,6 +152,25 @@ public struct ShellHistoryCollector: Sendable {
         return records
     }
 
+    /// fish stores a line break as `\n` and a backslash as `\\`.
+    private func unescapedFishCommand(_ text: Substring) -> String {
+        var result = ""
+        var escaped = false
+        for character in text {
+            if escaped {
+                if character == "n" { result.append("\n") }
+                else if character == "\\" { result.append("\\") }
+                else { result.append("\\"); result.append(character) }
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else {
+                result.append(character)
+            }
+        }
+        return escaped ? result + "\\" : result
+    }
+
     private func parseFishHistory(
         _ data: Data,
         detector: InstallCommandDetector
@@ -160,7 +187,7 @@ public struct ShellHistoryCollector: Sendable {
                     records.append(ProvenanceEvidence.InstallCommandRecord(
                         timestamp: pendingWhen, command: cmd, shell: .fish, cwd: nil))
                 }
-                pendingCmd = String(line.dropFirst("- cmd: ".count))
+                pendingCmd = unescapedFishCommand(line.dropFirst("- cmd: ".count))
                 pendingWhen = nil
             } else if line.hasPrefix("  when: ") {
                 let rest = String(line.dropFirst("  when: ".count))

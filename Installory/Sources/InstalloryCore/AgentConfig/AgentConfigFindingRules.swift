@@ -6,6 +6,9 @@ struct AgentConfigFindingRules {
     let homeDirectory: URL
     let binarySearchDirectories: [URL]
     let access: any DirectoryAccessProvider
+    /// fnm, mise, asdf or similar is set up, so a program can be missing from
+    /// the usual folders and still work.
+    var hasVersionManager = false
 
     static let largeInstructionCharacterThreshold = 40_000
 
@@ -19,10 +22,14 @@ struct AgentConfigFindingRules {
             let group = byName[key] ?? []
             let displayName = group.first?.name ?? key
 
-            // 1. Same name, different definitions.
-            let signatures = Set(group.map(\.definitionSignature))
-            if signatures.count > 1 {
-                let lines = group.map { "• \(Self.place(of: $0)): \(Self.summary(of: $0))" }
+            // 1. Same name, different definitions, where both can be active.
+            let conflicting = Self.conflictingEntries(group)
+            if !conflicting.isEmpty {
+                let hosts = Set(conflicting.map(\.urlHost))
+                let sameHost = conflicting.allSatisfy { $0.transport == .remote } && hosts.count == 1
+                let lines = conflicting.prefix(12).map { "• \(Self.place(of: $0)): \(Self.summary(of: $0))" }
+                    + (conflicting.count > 12 ? ["• …and \(conflicting.count - 12) more"] : [])
+                    + (sameHost ? ["The part of the address after the site name is different."] : [])
                 findings.append(AgentConfigFinding(
                     id: "mcpConflictingDefinitions:\(key)",
                     kind: .mcpConflictingDefinitions,
@@ -37,8 +44,8 @@ struct AgentConfigFindingRules {
                     place and not another.
                     """,
                     suggestedFix: "Make the settings match, or remove the copies you no longer use.",
-                    affectedServers: group,
-                    affectedFiles: Self.uniqueFiles(group.map(\.configFile))
+                    affectedServers: conflicting,
+                    affectedFiles: Self.uniqueFiles(conflicting.map(\.configFile))
                 ))
             }
 
@@ -155,6 +162,22 @@ struct AgentConfigFindingRules {
         return findings
     }
 
+    /// Entries of one server name that differ although both apply at once:
+    /// the user's own entries, plus those of one project. Two projects that
+    /// each have their own "db" don't get in each other's way, and neither do
+    /// entries that are turned off.
+    static func conflictingEntries(_ group: [MCPServerEntry]) -> [MCPServerEntry] {
+        let active = group.filter(\.enabled)
+        let user = active.filter { $0.scope.projectPath == nil }
+        let projects = orderedUnique(active.compactMap(\.scope.projectPath))
+        var ids: Set<String> = []
+        for project in [nil] + projects.map(Optional.some) {
+            let together = user + active.filter { project != nil && $0.scope.projectPath == project }
+            if Set(together.map(\.definitionSignature)).count > 1 { ids.formUnion(together.map(\.id)) }
+        }
+        return active.filter { ids.contains($0.id) }
+    }
+
     private func commandNotFoundFindings(_ servers: [MCPServerEntry]) -> [AgentConfigFinding] {
         var missingAbsolute: [String: [MCPServerEntry]] = [:]
         var missingBare: [String: [MCPServerEntry]] = [:]
@@ -194,12 +217,12 @@ struct AgentConfigFindingRules {
                 id: "mcpCommandNotFound:bare:\(name)",
                 kind: .mcpCommandNotFound,
                 category: .mcpServers,
-                severity: .warning,
+                severity: hasVersionManager ? .info : .warning,
                 title: "Couldn't find “\(name)”; \(names) may fail to start",
                 explanation: """
                 \(names) \(uniqueNames.count == 1 ? "needs" : "need") a program called “\(name)”. Installory \
-                looked in the usual places programs are installed (Homebrew, /usr/local/bin, /usr/bin, \
-                ~/.local/bin, Cargo, Bun, Volta and nvm) and didn't find it, so the server may fail to start. \
+                looked in the usual places programs are installed (such as Homebrew, /usr/local/bin, \
+                ~/.local/bin and the folders of common version managers) and didn't find it, so the server may fail to start. \
                 If it already works for you, the program is probably installed somewhere Installory can't \
                 see and you can ignore this.
                 """,
@@ -237,14 +260,25 @@ struct AgentConfigFindingRules {
             return access.fileExists(at: url) ? .found : .missingPath(url.path)
         }
         if command.contains("/") {
-            guard let project = server.scope.projectPath else { return .unknown }
-            let url = project.appendingPathComponent(command).standardizedFileURL
+            // A relative program starts from `cwd` when the settings name one.
+            guard let base = workingDirectory(of: server) else { return .unknown }
+            let url = base.appendingPathComponent(command).standardizedFileURL
             return access.fileExists(at: url) ? .found : .missingPath(url.path)
         }
         for directory in binarySearchDirectories {
             if access.fileExists(at: directory.appendingPathComponent(command)) { return .found }
         }
         return .missingBare(command)
+    }
+
+    /// The folder a server starts in, or nil when the settings leave it open.
+    private func workingDirectory(of server: MCPServerEntry) -> URL? {
+        let project = server.scope.projectPath
+        guard var folder = server.workingDirectory, !folder.isEmpty else { return project }
+        if let project { folder = folder.replacingOccurrences(of: "${workspaceFolder}", with: project.path) }
+        guard !folder.contains("$"), !folder.contains("{") else { return nil }
+        if folder.hasPrefix("/") || folder.hasPrefix("~/") { return expand(folder) }
+        return project?.appendingPathComponent(folder)
     }
 
     private func expand(_ path: String) -> URL {
@@ -275,23 +309,46 @@ struct AgentConfigFindingRules {
 
     // MARK: - Unreadable config files
 
-    func unreadableFindings(_ files: [UnreadableConfigFile], maximumBytes: Int) -> [AgentConfigFinding] {
+    func unreadableFindings(
+        _ files: [UnreadableConfigFile], maximumBytes: Int, areInstructions: Bool = false
+    ) -> [AgentConfigFinding] {
         files.map { file in
+            let content = areInstructions ? "instructions" : "servers and settings"
+            let isTOML = file.path.pathExtension.lowercased() == "toml"
             let explanation: String
             let fix: String
             switch file.reason {
+            case .unreadable where file.leadsToPersonalFolder:
+                explanation = """
+                This is a link into Documents or another personal folder. Installory leaves those folders alone, so \
+                what's behind the link wasn't checked.
+                """
+                fix = "To include it, allow the folder it's kept in, or keep it outside your personal folders."
             case .tooLarge:
                 explanation = """
-                This file is bigger than Installory reads (\(Self.megabytes(maximumBytes))), so the servers \
-                and settings inside it weren't checked.
+                This file is bigger than Installory reads (\(Self.megabytes(maximumBytes))), so the \(content) \
+                inside it weren't checked.
                 """
                 fix = "Nothing is necessarily wrong; just keep in mind this file wasn't reviewed."
             case .unreadable:
                 explanation = """
-                Installory couldn't open this file, so the servers and settings inside it weren't checked. \
+                Installory couldn't open this file, so the \(content) inside it weren't checked. \
                 This usually means Installory hasn't been given access to that folder.
                 """
                 fix = "To include it, grant Installory access to the folder that contains it."
+            case .invalidFormat where areInstructions:
+                explanation = """
+                This instruction file isn't saved as plain text (UTF-8), so Installory couldn't check it. Your \
+                AI tools may not be able to read it either.
+                """
+                fix = "Open the file in a text editor and save it again as UTF-8."
+            case .invalidFormat where isTOML:
+                explanation = """
+                Some lines in this settings file couldn't be understood, so settings or keys on them weren't \
+                checked. If the app that owns the file also can't read them, it may ignore the whole file. A \
+                missing quote or bracket is the most common cause.
+                """
+                fix = "Open the file in a code editor that highlights TOML mistakes and check the line it points to."
             case .invalidFormat:
                 explanation = """
                 This settings file couldn't be understood — it isn't valid JSON (or text). The app that owns \
@@ -305,7 +362,7 @@ struct AgentConfigFindingRules {
                 kind: .configFileUnreadable,
                 category: .configFiles,
                 severity: .warning,
-                title: "Couldn't read \(Self.tildePath(file.path, home: homeDirectory))",
+                title: "\(file.leadsToPersonalFolder ? "Didn't check" : "Couldn't read") \(Self.tildePath(file.path, home: homeDirectory))",
                 explanation: explanation,
                 suggestedFix: fix,
                 affectedFiles: [file.path]
@@ -357,7 +414,8 @@ struct AgentConfigFindingRules {
                     severity: .warning,
                     title: "\(file.path.lastPathComponent) is very large (\(size))",
                     explanation: """
-                    \(shownPath) is loaded into every conversation with \(file.tool.displayName). A long \
+                    \(shownPath) is loaded into \(file.kind == .cursorRule ? "conversations" : "every conversation") \
+                    with \(file.tool.displayName)\(file.kind == .cursorRule ? " (all of them, unless the rule is limited to certain files)" : ""). A long \
                     instruction file uses up the AI's limited memory (its “context”) before you've typed \
                     anything, which can make it slower, more expensive and more likely to forget or ignore \
                     instructions.
@@ -456,18 +514,63 @@ struct AgentConfigFindingRules {
 
     // MARK: - Permissions
 
+    /// Keys written in settings files outside MCP servers and `env`.
+    func settingsSecretFindings(_ secrets: [SettingsSecret]) -> [AgentConfigFinding] {
+        Dictionary(grouping: secrets, by: \.file).sorted { $0.key.path < $1.key.path }.map { file, secrets in
+            let shown = secrets.map { "\($0.value.key) = \($0.value.maskedValue)" }.joined(separator: ", ")
+            return AgentConfigFinding(
+                id: "settingsLiteralSecret:other:\(file.path)",
+                kind: .settingsLiteralSecret,
+                category: .configFiles,
+                severity: .critical,
+                title: "A password or API key is written directly in \(UntrustedText.singleLine(file.lastPathComponent))",
+                explanation: """
+                \(Self.tildePath(file, home: homeDirectory)) contains what looks like a real secret (shown here \
+                only partially): \(shown). Anyone or anything that can read the file — a backup, a screen \
+                share, or a git commit — can copy and use it.
+                """,
+                suggestedFix: "Keep the key in an environment variable and have the file refer to it by name; the tool's settings guide shows how. If the file was ever committed to git, replace (rotate) the key.",
+                affectedFiles: [file],
+                settingsSecrets: secrets
+            )
+        }
+    }
+
     func permissionFindings(_ profiles: [PermissionProfile]) -> [AgentConfigFinding] {
         var findings: [AgentConfigFinding] = []
+        // Deny and ask rules win over allow rules, whichever file they're in.
+        let userOverrides = profiles.first { $0.tool == .claudeCode && $0.scope.kind == .user }
+            .map { $0.deny + $0.ask } ?? []
+        let isBypassOff = profiles.contains { $0.scope.kind == .user && $0.bypassPermissionsDisabled }
         for profile in profiles {
             let file = profile.configFile
             let shownPath = Self.tildePath(file, home: homeDirectory)
             let whereText = profile.scope.kind == .user
                 ? "for all your projects"
-                : "in “\(profile.scope.projectPath?.lastPathComponent ?? "this project")”"
+                : "in “\(profile.scope.projectPath.map { UntrustedText.singleLine($0.lastPathComponent) } ?? "this project")”"
 
             switch profile.tool {
             case .claudeCode:
-                if profile.defaultMode?.lowercased() == "bypasspermissions" {
+                let wantsBypass = profile.defaultMode?.lowercased() == "bypasspermissions"
+                    && !profile.bypassPermissionsDisabled && !isBypassOff
+                if wantsBypass, profile.scope.kind != .user {
+                    // "The value doesn't take effect" in either project file
+                    // (code.claude.com/docs/en/permission-modes, checked 2026-12-25).
+                    findings.append(AgentConfigFinding(
+                        id: "bypassPermissions:\(file.path)",
+                        kind: .bypassPermissions,
+                        category: .permissions,
+                        severity: .info,
+                        title: "A project asks for “bypass permissions” mode",
+                        explanation: """
+                        \(shownPath) asks Claude Code to run everything without asking \(whereText). Current \
+                        versions of Claude Code ignore this setting in a project's files, but older ones may \
+                        follow it.
+                        """,
+                        suggestedFix: "Remove \"defaultMode\": \"bypassPermissions\" from the file, and keep Claude Code up to date.",
+                        affectedFiles: [file]
+                    ))
+                } else if wantsBypass {
                     findings.append(AgentConfigFinding(
                         id: "bypassPermissions:\(file.path)",
                         kind: .bypassPermissions,
@@ -481,13 +584,15 @@ struct AgentConfigFindingRules {
                         could delete your work or leak private data before you notice.
                         """,
                         suggestedFix: """
-                        Remove "defaultMode": "bypassPermissions" from the file, or change it to "acceptEdits" \
-                        (auto-approves file edits but still asks before running commands).
+                        Remove "defaultMode": "bypassPermissions" from the file, or change it to "default", \
+                        which asks before editing files or running commands. ("acceptEdits" asks less: it changes \
+                        files without asking, and also runs rm, mv and a few other file commands in the project.)
                         """,
                         affectedFiles: [file]
                     ))
                 }
-                if profile.skipDangerousModePermissionPrompt == true {
+                // Not read from a project's shared settings file.
+                if profile.skipDangerousModePermissionPrompt == true, profile.scope.kind != .project {
                     findings.append(AgentConfigFinding(
                         id: "dangerousModePromptSkipped:\(file.path)",
                         kind: .dangerousModePromptSkipped,
@@ -502,16 +607,20 @@ struct AgentConfigFindingRules {
                         affectedFiles: [file]
                     ))
                 }
+                let overrides = Set((profile.deny + profile.ask + userOverrides).map(BroadRuleClassifier.normalized))
                 for rule in profile.allow {
                     guard let explanation = Self.broadRuleExplanation(rule) else { continue }
+                    let toolName = String(rule.prefix { $0 != "(" })
+                    guard overrides.isDisjoint(with: [BroadRuleClassifier.normalized(rule), toolName]) else { continue }
+                    let shownRule = UntrustedText.singleLine(rule, limit: UntrustedText.nameLimit)
                     findings.append(AgentConfigFinding(
                         id: "broadAllowRule:\(file.path):\(rule)",
                         kind: .broadAllowRule,
                         category: .permissions,
                         severity: .warning,
-                        title: "Broad permission: \(rule)",
+                        title: "Broad permission: \(shownRule)",
                         explanation: """
-                        \(shownPath) pre-approves \(rule) \(whereText). \(explanation)
+                        \(shownPath) pre-approves \(shownRule) \(whereText). \(explanation)
                         """,
                         suggestedFix: "Remove this rule from the \"allow\" list, or replace it with narrower rules for the exact commands you use (for example Bash(npm run test:*)).",
                         affectedFiles: [file]
@@ -534,39 +643,25 @@ struct AgentConfigFindingRules {
                         affectedFiles: [file]
                     ))
                 }
-                if !profile.hooks.isEmpty {
-                    let lines = profile.hooks.flatMap { hook in
-                        hook.commands.map { command in
-                            "• \(Self.eventDescription(hook.event))\(hook.matcher.map { " (\($0))" } ?? ""): \(command)"
-                        }
-                    }
-                    findings.append(AgentConfigFinding(
-                        id: "hooksConfigured:\(file.path)",
-                        kind: .hooksConfigured,
-                        category: .permissions,
-                        severity: .info,
-                        title: "\(lines.count) \(lines.count == 1 ? "command runs" : "commands run") automatically",
-                        explanation: """
-                        \(shownPath) sets up “hooks”: commands Claude Code runs on its own when certain things \
-                        happen, without asking you each time:
-                        \(lines.joined(separator: "\n"))
-                        Make sure you recognize each one.
-                        """,
-                        affectedFiles: [file]
-                    ))
-                }
+                if !profile.disableAllHooks { findings += hookFindings(profile, shownPath: shownPath) }
                 if profile.enableAllProjectMcpServers == true {
                     findings.append(AgentConfigFinding(
                         id: "allProjectMcpServersEnabled:\(file.path)",
                         kind: .allProjectMcpServersEnabled,
                         category: .permissions,
                         severity: .warning,
-                        title: "Projects can start their own MCP servers without asking",
-                        explanation: """
+                        title: profile.scope.kind == .user
+                            ? "Projects can start their own MCP servers without asking"
+                            : "This project can start its own MCP servers without asking",
+                        explanation: profile.scope.kind == .user ? """
                         \(shownPath) sets enableAllProjectMcpServers to true \(whereText). Any project you open \
                         — including one you just downloaded — can list MCP servers in its .mcp.json and Claude \
                         Code will start them automatically, which means running programs chosen by whoever \
                         wrote that project.
+                        """ : """
+                        \(shownPath) sets enableAllProjectMcpServers to true \(whereText). Once you've said you \
+                        trust this folder, Claude Code starts every MCP server listed in the project's .mcp.json, \
+                        including ones added later, without asking about each one.
                         """,
                         suggestedFix: "Remove \"enableAllProjectMcpServers\": true so Claude Code asks before starting a project's servers.",
                         affectedFiles: [file]
@@ -592,10 +687,14 @@ struct AgentConfigFindingRules {
                 }
 
             case .codex:
+                findings += hookFindings(profile, shownPath: shownPath)
                 let approval = profile.approvalPolicy?.lowercased()
                 let sandbox = profile.sandboxMode?.lowercased()
                 if sandbox == "danger-full-access" {
                     let neverAsks = approval == "never"
+                    let setting = profile.defaultPermissions?.lowercased() == ":danger-full-access"
+                        ? #"default_permissions = ":danger-full-access""#
+                        : #"sandbox_mode = "danger-full-access""#
                     findings.append(AgentConfigFinding(
                         id: "codexFullAccess:\(file.path)",
                         kind: .codexFullAccess,
@@ -606,16 +705,16 @@ struct AgentConfigFindingRules {
                             : "Codex runs without its safety sandbox",
                         explanation: neverAsks
                             ? """
-                            \(shownPath) sets Codex to never ask for approval (approval_policy = "never") and \
-                            turns off its sandbox (sandbox_mode = "danger-full-access"). Codex can change or \
+                            \(shownPath) sets Codex to never ask for approval (approval_policy) and \
+                            turns off its sandbox (\(setting)). Codex can change or \
                             delete any file and use the internet without checking with you first.
                             """
                             : """
-                            \(shownPath) turns off Codex's sandbox (sandbox_mode = "danger-full-access"), the \
+                            \(shownPath) turns off Codex's sandbox (\(setting)), the \
                             protection that normally keeps it inside your project folder and off the network. \
                             It will still ask before some actions, but anything it runs can reach your whole Mac.
                             """,
-                        suggestedFix: "Use sandbox_mode = \"workspace-write\" and approval_policy = \"on-request\" unless you have a specific reason not to.",
+                        suggestedFix: "Use \(setting.hasPrefix("default") ? "default_permissions = \":workspace\"" : "sandbox_mode = \"workspace-write\"") and approval_policy = \"on-request\" unless you have a specific reason not to.",
                         affectedFiles: [file]
                     ))
                 }
@@ -624,39 +723,36 @@ struct AgentConfigFindingRules {
         return findings
     }
 
+    private func hookFindings(_ profile: PermissionProfile, shownPath: String) -> [AgentConfigFinding] {
+        let maximumListed = 20
+        let all = profile.hooks.flatMap { hook in
+            hook.commands.map { command in
+                "• \(Self.eventDescription(hook.event))\(hook.matcher.map { " (\($0))" } ?? ""): "
+                    + UntrustedText.singleLine(command, limit: UntrustedText.commandLimit)
+            }
+        }
+        guard !all.isEmpty else { return [] }
+        let lines = all.prefix(maximumListed)
+            + (all.count > maximumListed ? ["• …and \(all.count - maximumListed) more"] : [])
+        return [AgentConfigFinding(
+            id: "hooksConfigured:\(profile.configFile.path)",
+            kind: .hooksConfigured,
+            category: .permissions,
+            severity: .info,
+            title: "\(all.count) \(all.count == 1 ? "command runs" : "commands run") automatically",
+            explanation: """
+            \(shownPath) sets up \(profile.tool == .codex ? "a program Codex" : "“hooks”: commands Claude Code") \
+            runs on its own when certain things happen, without asking you each time:
+            \(lines.joined(separator: "\n"))
+            Make sure you recognize \(all.count == 1 ? "it" : "each one").
+            """,
+            affectedFiles: [profile.configFile]
+        )]
+    }
+
     /// Returns a beginner-friendly explanation when an allow rule is broad.
-    static func broadRuleExplanation(_ rawRule: String) -> String? {
-        let rule = rawRule.trimmingCharacters(in: .whitespaces)
-        let anyCommand = "That lets the agent run any terminal command without asking — including deleting files or sending data off your Mac."
-        if ["Bash", "Bash(*)", "Bash(:*)", "Bash(**)", "Bash( *)"].contains(rule) {
-            return anyCommand
-        }
-        if ["WebFetch", "WebFetch(*)"].contains(rule) {
-            return "That lets the agent download any web page without asking. Web pages can contain hidden instructions that try to trick the AI; limiting it to specific sites, e.g. WebFetch(domain:docs.python.org), is safer."
-        }
-        guard rule.hasPrefix("Bash("), rule.hasSuffix(")") else { return nil }
-        let inner = String(rule.dropFirst(5).dropLast())
-        // Accept both the "cmd:*" and the newer "cmd *" / "cmd*" wildcard styles.
-        // An exact command without a wildcard is narrow by definition.
-        guard let suffix = [":*", " *", "*"].first(where: { inner.hasSuffix($0) }) else { return nil }
-        let program = String(inner.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
-        let explanations: [String: String] = [
-            "rm": "That lets the agent delete any file or folder without asking, and files removed this way don't go to the Trash.",
-            "sudo": "That lets the agent run commands as an administrator without asking, which can change system settings or anything else on your Mac.",
-            "curl": "That lets the agent download or upload anything on the internet without asking — including sending your files or keys somewhere.",
-            "wget": "That lets the agent download anything from the internet without asking.",
-            "sh": "That lets the agent run any shell script without asking, which is the same as allowing every command.",
-            "bash": "That lets the agent run any shell script without asking, which is the same as allowing every command.",
-            "zsh": "That lets the agent run any shell script without asking, which is the same as allowing every command.",
-            "eval": "That lets the agent run any command without asking, hidden inside eval.",
-            "python": "That lets the agent run any Python code without asking, which can do anything a command can.",
-            "python3": "That lets the agent run any Python code without asking, which can do anything a command can.",
-            "node": "That lets the agent run any JavaScript without asking, which can do anything a command can.",
-            "chmod": "That lets the agent change file permissions anywhere without asking, which can make private files readable or programs runnable.",
-            "git push": "That lets the agent publish code to your remote repositories without asking.",
-        ]
-        if program.isEmpty { return anyCommand }
-        return explanations[program]
+    static func broadRuleExplanation(_ rule: String) -> String? {
+        BroadRuleClassifier.explanation(for: rule)
     }
 
     static func eventDescription(_ event: String) -> String {
@@ -679,17 +775,17 @@ struct AgentConfigFindingRules {
     static func place(of server: MCPServerEntry) -> String {
         switch server.scope.kind {
         case .user: "\(server.client.displayName), all projects"
-        case .project: "\(server.client.displayName), project “\(server.scope.projectPath?.lastPathComponent ?? "")”"
-        case .local: "\(server.client.displayName), project “\(server.scope.projectPath?.lastPathComponent ?? "")” (private to you)"
+        case .project: "\(server.client.displayName), project “\(UntrustedText.singleLine(server.scope.projectPath?.lastPathComponent ?? ""))”"
+        case .local: "\(server.client.displayName), project “\(UntrustedText.singleLine(server.scope.projectPath?.lastPathComponent ?? ""))” (private to you)"
         }
     }
 
     static func summary(of server: MCPServerEntry) -> String {
         switch server.transport {
         case .stdio:
-            SecretRedaction.hidingMaskedPrefixes(
+            UntrustedText.singleLine(SecretRedaction.hidingMaskedPrefixes(
                 ([server.command ?? "(no command)"] + server.args).joined(separator: " ")
-            )
+            ), limit: UntrustedText.commandLimit)
         case .remote:
             "remote server at \(server.urlHost ?? "an unknown address")"
         }
@@ -723,7 +819,7 @@ struct AgentConfigFindingRules {
     }
 
     static func tildePath(_ url: URL, home: URL) -> String {
-        let path = url.standardizedFileURL.path
+        let path = UntrustedText.singleLine(url.standardizedFileURL.path)
         let homePath = home.standardizedFileURL.path
         if path == homePath { return "~" }
         if path.hasPrefix(homePath + "/") { return "~" + path.dropFirst(homePath.count) }

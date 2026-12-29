@@ -62,7 +62,7 @@ private struct GeneralTab: View {
 
             Section {
                 Button("Show Onboarding Again") { coordinator.resetOnboarding() }
-                Text("Re-displays the welcome flow on next launch.")
+                Text("Opens the welcome guide in the main window.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
@@ -140,6 +140,16 @@ private struct PrivacyTab: View {
     @Environment(AppCoordinator.self) private var coordinator
     @State private var showClearEvidenceConfirmation = false
 
+    /// Looks again when a scan, a collection or sample data starts or ends.
+    private var storedHistoryCheckKey: String {
+        [
+            coordinator.isScanning,
+            coordinator.isCollectingInstallHistory,
+            coordinator.isDemoMode,
+            coordinator.provenanceByPackageId.isEmpty,
+        ].map { "\($0)" }.joined(separator: "|")
+    }
+
     var body: some View {
         @Bindable var coordinator = coordinator
         Form {
@@ -172,6 +182,7 @@ private struct PrivacyTab: View {
                         Text("\u{2022} ~/.local/share/fish/fish_history")
                         Text("\u{2022} ~/.claude/projects/")
                         Text("\u{2022} ~/.codex/sessions/")
+                        Text("\u{2022} ~/.codex/archived_sessions/")
                         Text("\u{2022} ~/.local/share/opencode/opencode.db")
                     }
                     .font(.system(.caption, design: .monospaced))
@@ -182,30 +193,49 @@ private struct PrivacyTab: View {
                     if coordinator.provenanceAccessGranted {
                         let homePath = UserHome.directory.path
                         let grantedPath = coordinator.folderAccess.grantedPath(forPrefix: homePath) ?? homePath
-                        Label("Access granted to \(grantedPath)", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.callout)
-                        Button("Revoke Access", role: .destructive) {
+                        Label {
+                            Text("Access granted to \(grantedPath)")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                        .font(.callout)
+                        Button("Remove Home Folder Access", role: .destructive) {
                             coordinator.revokeProvenanceAccess()
                         }
                         .disabled(coordinator.isScanning)
+                        Text("This also stops AI Setup, and scans of the tools in your home folder, until you allow it again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     } else {
                         // On but not running: say so plainly instead of
                         // looking active (common right after upgrading to 1.6).
-                        Label(
-                            "Paused: Installory needs read access to your home folder (\(UserHome.directory.path)) to trace installs.",
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .foregroundStyle(.orange)
+                        Label {
+                            Text("Paused: Installory needs read access to your home folder (\(UserHome.directory.path)) to trace installs.")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
                         .font(.callout)
                         Button("Grant read access\u{2026}") {
                             Task { await coordinator.requestProvenanceAccess() }
                         }
                         .disabled(coordinator.isScanning)
-                        Text("Installory will ask you to select your home folder so it can read shell history and agent session logs. You can revoke access at any time.")
+                        Text("Installory will ask you to select your home folder so it can read shell history and agent session logs. You can take this access back here at any time.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                if coordinator.hasStoredInstallHistory, !coordinator.isDemoMode {
+                    Button("Clear Stored History\u{2026}", role: .destructive) {
+                        showClearEvidenceConfirmation = true
+                    }
+                    Text("Erases what Installory saved about how packages were installed. Your own shell history and session logs stay as they are.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 Text("Install History")
@@ -229,6 +259,9 @@ private struct PrivacyTab: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: storedHistoryCheckKey) {
+            await coordinator.checkStoredInstallHistory()
+        }
         .onChange(of: coordinator.provenanceCollection) { _, newValue in
             coordinator.persistSettings()
             if !newValue {
@@ -246,7 +279,9 @@ private struct PrivacyTab: View {
             }
             Button("Keep History", role: .cancel) {}
         } message: {
-            Text("Installory will no longer trace how packages were installed. Stored evidence will be deleted from the local cache.")
+            Text(coordinator.provenanceCollection
+                ? "Installory deletes what it saved. Tracing stays on, so the next scan reads your history again."
+                : "Installory no longer traces how packages were installed. This also deletes what it saved.")
         }
     }
 }

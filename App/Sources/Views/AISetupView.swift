@@ -52,7 +52,7 @@ struct AISetupView: View {
                 if let line = checkedLine(now: context.date) {
                     Text(line)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -135,7 +135,10 @@ private struct AISetupSections: View {
             FindingsSection(audit: audit)
             MCPServersSection(audit: audit)
             InstructionFilesSection(files: audit.instructionFiles)
-            PermissionsSection(profiles: audit.permissionProfiles)
+            PermissionsSection(
+                profiles: audit.permissionProfiles,
+                emptyText: audit.emptyPermissionsText
+            )
             if !audit.unreadableFiles.isEmpty {
                 UnreadableFilesNote(files: audit.unreadableFiles)
             }
@@ -279,7 +282,7 @@ private struct FindingRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(AISetupPresentation.severityTitle(finding.severity))
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(tint)
+                        .foregroundStyle(.secondary)
                     Text(finding.title)
                         .font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
@@ -298,7 +301,7 @@ private struct FindingRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {
                         Image(systemName: "lightbulb")
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(.orange)
                     }
                     .font(.callout)
                     .accessibilityLabel("Suggested fix: \(fix)")
@@ -354,6 +357,11 @@ private struct FilePathRow: View {
             .font(.caption)
             .disabled(coordinator.isDemoMode || revealFailed)
             .help(coordinator.isDemoMode ? "Sample files aren't on this Mac" : "Show this file in Finder")
+            .accessibilityLabel(
+                revealFailed
+                    ? "\(url.lastPathComponent) is not available in Finder"
+                    : "Reveal \(url.lastPathComponent) in Finder"
+            )
         }
         .accessibilityElement(children: .contain)
     }
@@ -459,6 +467,8 @@ private struct ServerEntryRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
+                    // Long commands are cut in the middle; the tooltip has it all.
+                    .help(AISetupPresentation.runDescription(entry))
             }
         }
         .accessibilityElement(children: .combine)
@@ -485,15 +495,22 @@ private struct StatusChip: View {
     let help: String
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.medium))
-            .labelStyle(.titleAndIcon)
-            .foregroundStyle(tint)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(tint.opacity(0.12), in: Capsule())
-            .fixedSize()
-            .help(help)
+        // Color on the icon and background only: orange or red text on its own
+        // tint is hard to read in light mode.
+        Label {
+            Text(title)
+                .foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+        }
+        .font(.caption.weight(.medium))
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(tint.opacity(0.12), in: Capsule())
+        .fixedSize()
+        .help(help)
     }
 }
 
@@ -586,18 +603,21 @@ private struct InstructionFileRow: View {
 
 private struct PermissionsSection: View {
     let profiles: [PermissionProfile]
+    /// Says only what was checked, and never calls the result safe.
+    let emptyText: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
                 title: "Permissions you've granted",
-                explanation: "What you've told your AI tools they may do without asking you first. Anything highlighted gives an agent a lot of freedom.",
+                explanation: "What you've told your AI tools they may do without asking you first. An orange triangle marks anything that gives an agent a lot of freedom.",
                 count: nil
             )
             if profiles.isEmpty {
                 Card {
-                    Text("No permission settings found. Your AI tools ask before doing anything risky, which is the safe default.")
+                    Text(emptyText)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(16)
                 }
             } else {
@@ -671,6 +691,13 @@ private struct PermissionProfileRow: View {
             ForEach(Array(profile.hooks.enumerated()), id: \.offset) { _, hook in
                 hookLine(hook)
             }
+            if profile.disableAllHooks, !profile.hooks.isEmpty {
+                PermissionLine(
+                    systemImage: "bolt.slash",
+                    text: "These commands are switched off in this file, so they don't run",
+                    isRisky: false
+                )
+            }
         }
         .padding(16)
     }
@@ -729,7 +756,7 @@ private struct PermissionProfileRow: View {
         return VStack(alignment: .leading, spacing: 3) {
             PermissionLine(
                 systemImage: "bolt.fill",
-                text: "Runs automatically: \(trigger.prefix(1).lowercased() + trigger.dropFirst())\(matcher)",
+                text: "\(profile.disableAllHooks ? "Switched off" : "Runs automatically"): \(trigger.prefix(1).lowercased() + trigger.dropFirst())\(matcher)",
                 isRisky: false
             )
             ForEach(hook.commands, id: \.self) { command in
@@ -738,6 +765,7 @@ private struct PermissionProfileRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
+                    .help(command)
                     .padding(.leading, 26)
             }
         }
@@ -758,8 +786,7 @@ private struct PermissionLine: View {
             Image(systemName: isRisky ? "exclamationmark.triangle.fill" : systemImage)
                 .foregroundStyle(isRisky ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         }
-        .font(.callout)
-        .foregroundStyle(isRisky ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+        .font(isRisky ? .callout.weight(.medium) : .callout)
         .accessibilityLabel(isRisky ? "Risky: \(text)" : text)
     }
 }
@@ -780,7 +807,7 @@ private struct UnreadableFilesNote: View {
             ForEach(files, id: \.path) { file in
                 Text("\(HomePathRedactor(homeDirectory: UserHome.directory).display(file.path)) \u{2014} \(reason(file.reason))")
                     .font(.caption.monospaced())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

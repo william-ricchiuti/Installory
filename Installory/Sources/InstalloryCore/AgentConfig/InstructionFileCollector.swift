@@ -53,7 +53,8 @@ struct InstructionFileCollector {
                 }
             }
             let rulesDirectory = root.appendingPathComponent(".cursor/rules", isDirectory: true)
-            let ruleFiles = reader.access.directoryContentsOrEmpty(at: rulesDirectory)
+            guard reader.skippedLink(for: rulesDirectory) == nil else { continue }
+            let ruleFiles = reader.access.directoryContentsOrEmpty(at: reader.access.resolvingSymlinks(at: rulesDirectory))
                 .filter { ["mdc", "md"].contains($0.pathExtension.lowercased()) }
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
                 .prefix(limits.maximumCursorRuleFiles)
@@ -77,6 +78,18 @@ struct InstructionFileCollector {
         reader: inout AgentConfigFileReader
     ) -> InstructionFile? {
         let access = reader.access
+        if let link = reader.skippedLink(for: url) {
+            guard link.path == url.standardizedFileURL.path else { return nil }
+            // The file itself is the link, so it's known to be there.
+            return InstructionFile(
+                kind: kind, tool: tool, scope: scope, path: url,
+                byteSize: nil, lineCount: nil, characterCount: nil,
+                isSymlink: true,
+                symlinkTarget: access.resolvingSymlinks(at: url).standardizedFileURL,
+                isBrokenSymlink: false,
+                imports: []
+            )
+        }
         guard let metadata = try? access.metadata(at: url) else { return nil }
         guard metadata.kind != .directory else { return nil }
         let isSymlink = metadata.kind == .symbolicLink

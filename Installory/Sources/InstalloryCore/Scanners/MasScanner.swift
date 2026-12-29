@@ -59,6 +59,8 @@ public struct MasScanner: PackageScanner, Sendable {
         return sortedPackages
     }
 
+    private static let maximumFolders = 1_000
+
     private func applicationDirectories() -> [URL] {
         if let explicitApplicationDirectories {
             return explicitApplicationDirectories
@@ -74,10 +76,18 @@ public struct MasScanner: PackageScanner, Sendable {
         sizer: inout BoundedDirectorySizer
     ) async throws -> [Package] {
         try Task.checkCancellation()
-        let apps = (try? directoryAccess.contentsOfDirectory(at: applicationsDir)) ?? []
+        let entries = (try? directoryAccess.contentsOfDirectory(at: applicationsDir)) ?? []
         try Task.checkCancellation()
+        // People sort apps into folders inside Applications, so look one level in.
+        var apps = entries.filter { $0.pathExtension == "app" }
+        for entry in entries.prefix(Self.maximumFolders)
+            where entry.pathExtension.isEmpty && !entry.lastPathComponent.hasPrefix(".") {
+            try Task.checkCancellation()
+            guard (try? directoryAccess.metadata(at: entry))?.kind == .directory else { continue }
+            apps += directoryAccess.directoryContentsOrEmpty(at: entry).filter { $0.pathExtension == "app" }
+        }
         var packages: [Package] = []
-        for app in apps.sorted(by: { $0.path < $1.path }) where app.pathExtension == "app" {
+        for app in apps.sorted(by: { $0.path < $1.path }) {
             try Task.checkCancellation()
             if let package = try await makePackage(
                 appBundle: app,
@@ -100,11 +110,23 @@ public struct MasScanner: PackageScanner, Sendable {
             .appendingPathComponent("Contents")
             .appendingPathComponent("_MASReceipt")
             .appendingPathComponent("receipt")
-        guard directoryAccess.fileExists(at: receipt) else { return nil }
-
-        let infoPlist = appBundle
-            .appendingPathComponent("Contents")
-            .appendingPathComponent("Info.plist")
+        let infoPlist: URL
+        let evidence: URL
+        if directoryAccess.fileExists(at: receipt) {
+            evidence = receipt
+            infoPlist = appBundle.appendingPathComponent("Contents/Info.plist")
+        } else {
+            // An iPhone or iPad app is wrapped: `Pad.app/Wrapper/Pad.app`, with
+            // the App Store's record of it next to the inner app.
+            let wrapper = appBundle.appendingPathComponent("Wrapper")
+            let storeRecord = wrapper.appendingPathComponent("iTunesMetadata.plist")
+            guard directoryAccess.fileExists(at: storeRecord),
+                  let inner = directoryAccess.directoryContentsOrEmpty(at: wrapper)
+                      .filter({ $0.pathExtension == "app" })
+                      .min(by: { $0.path < $1.path }) else { return nil }
+            evidence = storeRecord
+            infoPlist = inner.appendingPathComponent("Info.plist")
+        }
         let info = parseInfoPlist(at: infoPlist)
 
         let fallbackName = appBundle.deletingPathExtension().lastPathComponent
@@ -124,7 +146,7 @@ public struct MasScanner: PackageScanner, Sendable {
             name: name,
             version: version,
             installPath: appBundle,
-            installedAt: directoryAccess.modificationDate(at: receipt)
+            installedAt: directoryAccess.modificationDate(at: evidence)
                 ?? directoryAccess.modificationDate(at: appBundle),
             installedAtConfidence: .low,
             sizeBytes: sizeBytes,
@@ -137,7 +159,9 @@ public struct MasScanner: PackageScanner, Sendable {
     }
 
     private func parseInfoPlist(at url: URL) -> AppBundleInfo {
-        guard let data = try? directoryAccess.data(contentsOf: url),
+        guard let data = try? directoryAccess.data(
+                  contentsOf: url, maximumBytes: 8 * 1_024 * 1_024, from: .prefix
+              ),
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let dict = plist as? [String: Any] else {
             return AppBundleInfo()

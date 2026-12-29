@@ -123,7 +123,7 @@ enum OnboardingFinish {
     /// Short line under the Done title summarizing what the first scan covers.
     static func summary(homeGranted: Bool, homebrewGranted: Bool, anyGrant: Bool, historyOn: Bool) -> String {
         guard anyGrant else {
-            return "You haven\u{2019}t allowed any folders yet, so the first scan will find very little. You can allow folders any time in Settings."
+            return "You haven\u{2019}t allowed any folders yet, so the first scan will find very little. You can allow folders any time with Add Folder in the sidebar."
         }
         var parts: [String] = []
         if homeGranted {
@@ -142,6 +142,9 @@ enum OnboardingFinish {
     /// The first scan should run unless a scan already finished during
     /// onboarding and nothing since then needs a rescan (install history was
     /// turned on after that scan started, so it needs a fresh one).
+    ///
+    /// A folder allowed while that scan was running doesn't need one from here:
+    /// the coordinator makes the running scan go round again to include it.
     static func shouldScan(lastScanCompleted: Bool, historyOn: Bool) -> Bool {
         !lastScanCompleted || historyOn
     }
@@ -160,14 +163,16 @@ enum OnboardingFinish {
 enum OnboardingReadsCopy {
     static let reads = [
         "Package folders (Homebrew, ~/.nvm, ~/.cargo, Python)",
-        "AI tool settings (~/.claude, ~/.codex, ~/.cursor)",
+        "AI tool settings (~/.claude, ~/.codex, ~/.cursor, ~/.config/opencode, ~/.gemini, ~/.codeium/windsurf)",
+        "A few tool folders in ~/Library (Claude Desktop, VS Code, pipx, fnm, pnpm)",
         "Editor extensions",
+        "Project folders directly in your home folder (names, sizes, AI instruction files)",
     ]
     static let readsTitle = "Reads"
     /// The home-folder grant is technically broad, so this is a promise about
     /// what Installory's code opens, not a claim about what macOS allows.
     static let neverReadsTitle = "Doesn\u{2019}t open"
-    static let neverReadsLead = "Installory only opens the folders listed under Reads. It doesn\u{2019}t open:"
+    static let neverReadsLead = "It doesn\u{2019}t open:"
     static let neverReads = [
         "Documents",
         "Photos",

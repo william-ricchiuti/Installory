@@ -13,6 +13,8 @@ struct HomeSkipListTests {
 
     private let personalFolders = [
         "Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music", "Library", "Public", ".Trash",
+        ".ssh", ".gnupg", ".password-store", ".aws", ".thunderbird", "Dropbox", "OneDrive - Contoso",
+        "iCloud Drive (Archive)", "Google Drive",
     ]
 
     /// A home folder with personal folders full of private data and project
@@ -37,6 +39,11 @@ struct HomeSkipListTests {
             b.addFile(at: URL(fileURLWithPath: "\(h)/Music/song.m4a"), data: Data())
             b.addFile(at: URL(fileURLWithPath: "\(h)/Public/Drop Box/x"), data: Data())
             b.addFile(at: URL(fileURLWithPath: "\(h)/.Trash/old/package.json"), data: Data("{}".utf8))
+            for name in personalFolders.suffix(9) {
+                b.addFile(at: URL(fileURLWithPath: "\(h)/\(name)/bank/x.gpg"), data: Data())
+                b.addFile(at: URL(fileURLWithPath: "\(h)/\(name)/.git/HEAD"), data: Data())
+                b.addFile(at: URL(fileURLWithPath: "\(h)/\(name)/.venv/bin/python3"), data: Data())
+            }
             b.addFile(at: URL(fileURLWithPath: "\(h)/Old Photos.photoslibrary/database/Photos.sqlite"), data: Data())
         }
     }

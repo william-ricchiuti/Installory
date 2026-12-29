@@ -92,6 +92,9 @@ struct SnapshotContentView: View {
             .selectionDisabled()
 
             if activeTab == .contents {
+                if !hasMatches(in: snapshot) {
+                    noMatchesRow
+                }
                 ForEach(managers, id: \.self) { manager in
                     let pkgs = filteredPackages(
                         snapshot.payload.managers[manager] ?? [],
@@ -116,7 +119,7 @@ struct SnapshotContentView: View {
         .alert("Nothing Missing", isPresented: $showNothingMissingAlert) {
             Button("OK") {}
         } message: {
-            Text("Everything in this snapshot is still installed.")
+            Text("Everything in this snapshot was still installed at your last scan. Refresh if you just removed something.")
         }
         .sheet(isPresented: $showRestoreChecklist) {
             RestoreChecklistSheet(snapshot: snapshot, missingPackages: missingPackages)
@@ -127,14 +130,15 @@ struct SnapshotContentView: View {
 
     @ViewBuilder
     private func changesSections(_ snapshot: Snapshot) -> some View {
-        let changes = snapshotChanges(from: snapshot, to: coordinator.packages)
+        let allChanges = snapshotChanges(from: snapshot, to: coordinator.packages)
+        let changes = filteredChanges(allChanges)
 
-        if changes.isEmpty {
+        if allChanges.isEmpty {
             Section {
                 HStack {
                     Image(systemName: "checkmark.circle")
                         .foregroundStyle(.green)
-                    Text("No changes since this snapshot.")
+                    Text("No changes since this snapshot, as of your last scan.")
                         .foregroundStyle(.secondary)
                 }
                 .font(.callout)
@@ -142,9 +146,13 @@ struct SnapshotContentView: View {
             .selectionDisabled()
         } else {
             Section {
-                changesSummaryRow(snapshot: snapshot, changes: changes)
+                changesSummaryRow(snapshot: snapshot, changes: allChanges)
             }
             .selectionDisabled()
+
+            if changes.isEmpty {
+                noMatchesRow
+            }
 
             if !changes.added.isEmpty {
                 Section("Added (\(changes.added.count))") {
@@ -170,6 +178,33 @@ struct SnapshotContentView: View {
                 }
             }
         }
+    }
+
+    private func filteredChanges(_ changes: SnapshotChangeSet) -> SnapshotChangeSet {
+        guard !searchQuery.isEmpty else { return changes }
+        return SnapshotChangeSet(
+            added: changes.added.filter { matchesSearch($0.name) },
+            removed: changes.removed.filter { matchesSearch($0.package.name) },
+            versionChanged: changes.versionChanged.filter { matchesSearch($0.name) }
+        )
+    }
+
+    private func matchesSearch(_ name: String) -> Bool {
+        name.localizedCaseInsensitiveContains(searchQuery)
+    }
+
+    private func hasMatches(in snapshot: Snapshot) -> Bool {
+        guard !searchQuery.isEmpty else { return true }
+        return snapshot.payload.managers.values.contains { packages in
+            packages.contains { matchesSearch($0.name) }
+        }
+    }
+
+    private var noMatchesRow: some View {
+        Text("No packages match \u{201C}\(searchQuery)\u{201D}.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .selectionDisabled()
     }
 
     private func changesSummaryRow(snapshot: Snapshot, changes: SnapshotChangeSet) -> some View {
@@ -218,7 +253,7 @@ struct SnapshotContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(coordinator.isScanning)
-                .help("Diff this snapshot against the current inventory and generate a reinstall script")
+                .help("Compare this snapshot with your last scan and make a reinstall script for what is missing")
                 Button {
                     coordinator.sidebarSelection = .all
                 } label: {
@@ -231,7 +266,10 @@ struct SnapshotContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             let totalCount = snapshot.payload.managers.values.reduce(0) { $0 + $1.count }
-            Text("\(totalCount) packages across \(snapshot.payload.managers.count) manager(s)")
+            let managerCount = snapshot.payload.managers.count
+            let packageWord = totalCount == 1 ? "package" : "packages"
+            let managerWord = managerCount == 1 ? "package manager" : "package managers"
+            Text("\(totalCount) \(packageWord) across \(managerCount) \(managerWord)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -290,7 +328,7 @@ private struct SnapshotPackageRowView: View {
                     if !package.isExplicit {
                         Text("dependency")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -298,7 +336,7 @@ private struct SnapshotPackageRowView: View {
             if let qualifier = package.qualifier {
                 Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -326,7 +364,7 @@ private struct AddedPackageRowView: View {
                     if !package.isExplicit {
                         Text("dependency")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -334,7 +372,7 @@ private struct AddedPackageRowView: View {
             if let qualifier = package.qualifier {
                 Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -371,7 +409,7 @@ private struct VersionChangeRowView: View {
             if let qualifier = change.qualifier {
                 Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -389,7 +427,7 @@ private struct RestoreChecklistSheet: View {
     let missingPackages: [MissingPackage]
 
     @State private var selectedIDs: Set<String>
-    @State private var generatedScript: String? = nil
+    @State private var generatedScript: GeneratedReinstallScript?
     @Environment(\.dismiss) private var dismiss
 
     init(snapshot: Snapshot, missingPackages: [MissingPackage]) {
@@ -403,7 +441,8 @@ private struct RestoreChecklistSheet: View {
             ScriptSheetView(
                 title: "Reinstall Script",
                 filename: "installory-reinstall.sh",
-                scriptText: script
+                scriptText: script.scriptText,
+                pasteableText: script.pasteableText
             )
         } else {
             checklistView
@@ -435,9 +474,11 @@ private struct RestoreChecklistSheet: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            Text("\(missingPackages.count) package(s) not in current inventory")
+            Text(missingPackages.count == 1
+                ? "1 package not found in your last scan"
+                : "\(missingPackages.count) packages not found in your last scan")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 24)
         .padding(.top, 24)
@@ -478,7 +519,7 @@ private struct RestoreChecklistSheet: View {
                 if let qualifier = mp.package.qualifier {
                     Text(URL(fileURLWithPath: qualifier).lastPathComponent)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
@@ -493,8 +534,7 @@ private struct RestoreChecklistSheet: View {
             Spacer()
             Button {
                 let selected = missingPackages.filter { selectedIDs.contains($0.id) }
-                let result = ReinstallScriptGenerator().generate(missing: selected)
-                generatedScript = result.scriptText
+                generatedScript = ReinstallScriptGenerator().generate(missing: selected)
             } label: {
                 Label(
                     "Generate Reinstall Script (\(selectedIDs.count))",

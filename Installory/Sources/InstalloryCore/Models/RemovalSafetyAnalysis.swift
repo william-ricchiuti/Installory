@@ -13,17 +13,45 @@ import Foundation
 /// outside the inventory.
 public enum RemovalSafetyAnalysis {
 
+    /// Why "nothing depends on it" says little about this package, or `nil`
+    /// when the package lists are a fair guide. Shared with orphan analysis so
+    /// both screens agree.
+    static func hiddenUseReason(for package: Package, denylist: Denylist) -> String? {
+        if let reason = denylist.cautionReason(for: package) { return reason }
+        if package.manager == .pip, let project = projectFolder(ofInterpreter: package.qualifier) {
+            return "The project in the folder \u{201C}\(project)\u{201D} uses it"
+        }
+        // Homebrew only knows what other packages need, never whether someone
+        // opens an app. Fonts are the exception: nothing stops working.
+        if package.manager == .brewCask, !package.name.hasPrefix("font-") {
+            return "This is an app. Only you know if you still use it"
+        }
+        return nil
+    }
+
+    /// The project folder's name when a Python lives in that project's own
+    /// environment (`.venv` or `venv`, the two names the scanner looks for).
+    private static func projectFolder(ofInterpreter interpreter: String?) -> String? {
+        let parts = (interpreter ?? "").split(separator: "/")
+        guard let index = parts.lastIndex(where: { $0 == ".venv" || $0 == "venv" }), index > 0,
+              index + 2 < parts.count, parts[index + 1] == "bin" else { return nil }
+        return String(parts[index - 1])
+    }
+
     /// - Parameters:
     ///   - package: The package to classify.
     ///   - reverseDependencyIndex: Index of dependents over the full inventory.
     ///   - orphanedIDs: Package IDs classified as orphan candidates
     ///     (`[Package].orphanedPackages`). Passed as a set for O(1) membership.
     ///   - denylist: Denylist to consult; defaults to `Denylist.default`.
+    ///   - programsInUse: What the user's MCP servers, hooks and AI tools run.
+    ///     Defaults to nothing known.
     public static func verdict(
         for package: Package,
         reverseDependencyIndex: ReverseDependencyIndex,
         orphanedIDs: Set<String>,
-        denylist: Denylist = .default
+        denylist: Denylist = .default,
+        programsInUse: ProgramsInUse = .none
     ) -> RemovalSafetyVerdict {
         // 1. Read-only packages are managed by the system; never removable.
         if package.isReadOnly {
@@ -49,6 +77,11 @@ public enum RemovalSafetyAnalysis {
                 safety: .leaveAlone,
                 reasons: ["On Installory\u{2019}s list of tools many others rely on: \(reason)"]
             )
+        }
+
+        // 3b. The user's own AI setup starts it.
+        if let use = programsInUse.reason(for: package) {
+            return RemovalSafetyVerdict(safety: .caution, reasons: [use])
         }
 
         // 4. No scripted removal command exists.
@@ -86,8 +119,13 @@ public enum RemovalSafetyAnalysis {
             let extra = hosted.count > 3 ? " (+\(hosted.count - 3) more)" : ""
             return RemovalSafetyVerdict(
                 safety: .caution,
-                reasons: ["Other tools you installed run on it: \(names)\(extra)"]
+                reasons: ["Other tools you installed need it: \(names)\(extra)"]
             )
+        }
+
+        // 5c. Things whose use never shows up in a package list.
+        if let reason = hiddenUseReason(for: package, denylist: denylist) {
+            return RemovalSafetyVerdict(safety: .caution, reasons: [reason])
         }
 
         // 6. Installed implicitly as a dependency rather than deliberately.
@@ -102,7 +140,9 @@ public enum RemovalSafetyAnalysis {
         if orphanedIDs.contains(package.id) {
             return RemovalSafetyVerdict(
                 safety: .safe,
-                reasons: ["Nothing in your inventory depends on it"]
+                reasons: [package.manager.recordsDependents
+                    ? "Nothing else Installory found depends on it, but your own scripts or apps might"
+                    : "Works on its own, but Installory can\u{2019}t see whether your scripts or apps use it"]
             )
         }
 
@@ -140,6 +180,15 @@ public enum RemovalSafetyAnalysis {
 }
 
 private extension PackageManager {
+    /// False for managers that install finished tools side by side, where "no
+    /// dependents" is always true and so tells the user nothing.
+    var recordsDependents: Bool {
+        switch self {
+        case .cargo, .pipx, .uv: false
+        default: true
+        }
+    }
+
     /// Short, plain label used when naming packages hosted by a runtime.
     var hostedLabel: String {
         switch self {
@@ -149,6 +198,7 @@ private extension PackageManager {
         case .pipx: "pipx"
         case .uv: "uv tool"
         case .cargo: "Cargo"
+        case .editorExtension: "extension"
         default: rawValue
         }
     }

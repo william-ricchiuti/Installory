@@ -167,11 +167,11 @@ struct EnvironmentReportTests {
     // MARK: - Regression guard: InventoryExporter unchanged
 
     @Test func csvExporterOutputUnchanged() {
-        // Verifies InventoryExporter was not modified: CSV output still matches spec.
+        // Columns are added at the end only, so a script reading by position keeps working.
         let pkg = makePackage(manager: .brew, name: "wget", version: "1.24.5")
         let csv = InventoryExporter().export([pkg], format: .csv)
         // Header row must be present
-        #expect(csv.hasPrefix("manager,name,version,qualifier,install_path,installed_at,confidence,is_explicit,is_read_only,dependencies\n"))
+        #expect(csv.hasPrefix("manager,name,version,qualifier,install_path,installed_at,confidence,is_explicit,is_read_only,dependencies,size_bytes\n"))
         // Data row must start with manager and name
         #expect(csv.contains("brew,wget,1.24.5"))
     }
@@ -203,7 +203,40 @@ struct EnvironmentReportTests {
         #expect(r1 == r2)
     }
 
+    // MARK: - Home folder
+
+    @Test func homeFolderIsShownAsTilde() {
+        let package = Package(
+            id: "pipx::black", manager: .pipx, qualifier: nil, name: "black", version: "1",
+            installPath: URL(fileURLWithPath: "/Users/anna/.local/pipx/venvs/black"),
+            installedAt: nil, installedAtConfidence: .low, sizeBytes: nil, isExplicit: true,
+            isReadOnly: false, dependencies: [], lastSeen: Self.fixedDate
+        )
+        let output = EnvironmentReportRenderer().render(
+            packages: [package], duplicateGroups: [], orphans: [], now: Self.fixedDate,
+            homeDirectory: URL(fileURLWithPath: "/Users/anna")
+        )
+        #expect(output.contains("| ~/.local/pipx/venvs/black |"))
+        #expect(!output.contains("anna"))
+    }
+
     // MARK: - Markdown escaping
+
+    @Test func namesCannotBecomePicturesLinksOrHTML() {
+        let names = ["![x](https://evil.test/p.png)", "<img src=x>", #"a\|b"#]
+        let packages = names.map { makePackage(manager: .agentSkill, name: $0) }
+        let report = EnvironmentReportRenderer().render(
+            packages: packages, duplicateGroups: [], orphans: packages, now: Self.fixedDate
+        )
+        let inventory = InventoryExporter().export(packages, format: .markdown)
+        for output in [report, inventory] {
+            #expect(output.contains(#"!\[x\](https://evil.test/p.png)"#))
+            #expect(output.contains(#"\<img src=x\>"#))
+            #expect(output.contains(#"a\\\|b"#))
+            #expect(!output.contains("![x]"))
+            #expect(!output.contains(" <img"))
+        }
+    }
 
     @Test func pipeInPackageNameIsEscaped() {
         let pkg = makePackage(manager: .brew, name: "pipe|tool")

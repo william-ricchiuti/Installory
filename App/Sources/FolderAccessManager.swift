@@ -2,6 +2,15 @@ import AppKit
 import Foundation
 import InstalloryCore
 
+/// Whether an install path can be seen from the folders the user allowed.
+enum InstallPathStatus: Equatable, Sendable {
+    case found
+    /// An allowed folder covers the path, but nothing is there.
+    case missing
+    /// No allowed folder covers the path, so Installory can't tell.
+    case notAllowed
+}
+
 @Observable
 @MainActor
 final class FolderAccessManager {
@@ -9,16 +18,21 @@ final class FolderAccessManager {
     /// The user will be prompted to re-grant on the next scan attempt.
     private(set) var staleBookmarkPaths: Set<String> = []
 
+    /// True when the user picked a folder in the last request but access to it
+    /// couldn't be kept. False after a success or a plain Cancel.
+    private(set) var lastRequestFailed = false
+
     private var storedBookmarks: [String: Data] = [:]
     private let defaultsKey = "app.installory.bookmarks"
 
     // MARK: - Launch
 
     func loadPersistedBookmarks() {
-        let raw = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Data] ?? [:]
+        var raw = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Data] ?? [:]
 
         var valid: [String: Data] = [:]
         var stale: Set<String> = []
+        var renewed: [String: Data] = [:]
         for (path, data) in raw {
             var isStale = false
             let resolvedURL = try? URL(
@@ -34,6 +48,17 @@ final class FolderAccessManager {
                    isStale: isStale
                ) {
                 valid[path] = data
+            } else if let resolvedURL,
+                      Self.bookmarkResolutionIsUsable(
+                          storedPath: path,
+                          resolvedURL: resolvedURL,
+                          isStale: false
+                      ),
+                      let freshData = Self.renewedBookmarkData(for: resolvedURL) {
+                // macOS marks a bookmark stale when it wants a newer copy, even
+                // if the folder never moved. Asking the user again isn't needed.
+                valid[path] = freshData
+                renewed[path] = freshData
             } else {
                 stale.insert(path)
             }
@@ -41,8 +66,23 @@ final class FolderAccessManager {
 
         storedBookmarks = valid
         staleBookmarkPaths = stale
+        if !renewed.isEmpty {
+            raw.merge(renewed) { _, new in new }
+            UserDefaults.standard.set(raw, forKey: defaultsKey)
+        }
         // Keep stale bookmark data persisted. The path remains available to the
         // re-grant UI across launches and is replaced only after a successful grant.
+    }
+
+    /// Makes a new read-only bookmark from a stale one that still resolves.
+    private static func renewedBookmarkData(for url: URL) -> Data? {
+        guard url.startAccessingSecurityScopedResource() else { return nil }
+        defer { url.stopAccessingSecurityScopedResource() }
+        return try? url.bookmarkData(
+            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
     }
 
     // MARK: - Task-spec API
@@ -51,6 +91,7 @@ final class FolderAccessManager {
     /// security-scoped bookmark, persists it to UserDefaults, and returns the
     /// granted URL. Returns nil if the user cancels or bookmark creation fails.
     func requestAccess(to suggestedURL: URL?) async -> URL? {
+        lastRequestFailed = false
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -77,7 +118,10 @@ final class FolderAccessManager {
             options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
             includingResourceValuesForKeys: nil,
             relativeTo: nil
-        ) else { return nil }
+        ) else {
+            lastRequestFailed = true
+            return nil
+        }
 
         let path = Self.standardizedPath(url.path)
         storedBookmarks[path] = data
@@ -140,6 +184,15 @@ final class FolderAccessManager {
         withAccessToGrantedPath(targetURL) { scopedTarget in
             FileManager.default.fileExists(atPath: scopedTarget.path)
         } ?? false
+    }
+
+    /// Like `grantedItemExists(at:)`, but tells "gone" apart from "not allowed".
+    func itemStatus(at targetURL: URL) -> InstallPathStatus {
+        let exists = withAccessToGrantedPath(targetURL) { scopedTarget in
+            FileManager.default.fileExists(atPath: scopedTarget.path)
+        }
+        guard let exists else { return .notAllowed }
+        return exists ? .found : .missing
     }
 
     /// Reveals an existing package install path while its covering bookmark is

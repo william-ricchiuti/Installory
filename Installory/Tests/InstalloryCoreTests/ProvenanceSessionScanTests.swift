@@ -492,7 +492,7 @@ struct ProvenanceSessionScanTests {
         #expect(!outcome(ProvenanceCollectionLimits(maximumSessionBytesPerScan: 1)).isComplete)
     }
 
-    @Test("A partial run keeps earlier attribution; a complete run or removal replaces it")
+    @Test("Earlier attribution survives a run that finds nothing; removal drops it")
     func mergeKeepsPriorAttributionAfterPartialRun() {
         func evidence(_ id: String, codex: Bool) -> ProvenanceEvidence {
             ProvenanceEvidence(
@@ -525,8 +525,15 @@ struct ProvenanceSessionScanTests {
         #expect(byId["kept"]?.overallConfidence == .high)
         #expect(byId["new"]?.codexContext == nil)
 
+        // A finished run can't see logs the agent has deleted, so it keeps it too.
         let complete = ProvenanceCollectionOutcome.merged(previous: previous, fresh: fresh, isComplete: true)
-        #expect(complete.first { $0.packageId == "kept" }?.codexContext == nil)
+        #expect(complete.first { $0.packageId == "kept" }?.codexContext?.sessionId == "old")
+
+        // The log is still there, was read in full and no longer says so.
+        let contradicted = ProvenanceCollectionOutcome(
+            evidence: fresh, isComplete: true, coveredSessionIds: ["old"]
+        ).merged(with: previous)
+        #expect(contradicted.first { $0.packageId == "kept" }?.codexContext == nil)
     }
 
     // MARK: - Persistence

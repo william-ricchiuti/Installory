@@ -51,9 +51,18 @@ public struct ProvenanceCollectionReport: Sendable, Equatable {
     public var filesSkippedForBudget = 0
     /// Bytes of session data read this run.
     public var bytesRead = 0
+    /// Files or folders that exist but could not be read, or were too large to
+    /// read in full.
+    public var filesNotFullyRead = 0
     public var stopReason: ProvenanceCollectionStopReason = .completed
+    /// Ids of sessions whose log was read in full this run (or is unchanged
+    /// since it was).
+    var coveredSessionIds: Set<String> = []
 
     public init() {}
+
+    /// True when nothing was skipped, cut short or unreadable.
+    public var coveredEverything: Bool { stopReason == .completed && filesNotFullyRead == 0 }
 }
 
 /// Tracks the byte and wall-clock budgets for one collector run.
@@ -73,6 +82,39 @@ struct ProvenanceScanBudget {
 
     var isByteBudgetSpent: Bool {
         bytesRead >= limits.maximumSessionBytesPerScan
+    }
+}
+
+// MARK: - Bounded session reads
+
+/// Session bytes, plus whether a middle part had to be left out.
+struct SessionBytes {
+    let data: Data
+    let isWhole: Bool
+
+    /// Reads a session file up to twice `maximumBytes`: the end, and for larger
+    /// files also the beginning, which names the session's folder and holds the
+    /// installs made early on. Lines read twice only repeat a record.
+    static func read(
+        _ url: URL,
+        maximumBytes: Int,
+        using access: any DirectoryAccessProvider
+    ) -> SessionBytes? {
+        guard let tail = try? access.data(contentsOf: url, maximumBytes: maximumBytes, from: .suffix) else {
+            return nil
+        }
+        guard let size = (try? access.metadata(at: url))?.logicalSizeBytes, size > Int64(maximumBytes) else {
+            return SessionBytes(data: tail, isWhole: true)
+        }
+        guard let head = try? access.data(contentsOf: url, maximumBytes: maximumBytes, from: .prefix) else {
+            return SessionBytes(data: tail, isWhole: false)
+        }
+        return SessionBytes(data: head + [0x0A] + tail, isWhole: size <= Int64(maximumBytes) * 2)
+    }
+
+    /// Whether a file of this size is read in full.
+    static func readsWhole(size: Int64?, maximumBytes: Int) -> Bool {
+        (size ?? 0) <= Int64(maximumBytes) * 2
     }
 }
 

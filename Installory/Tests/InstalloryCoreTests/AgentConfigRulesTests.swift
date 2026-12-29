@@ -187,8 +187,15 @@ struct AgentConfigPermissionTests {
 
     @Test("bypassPermissions and Codex never + full access are critical")
     func criticalModes() throws {
-        let audit = F.audit(provider: try F.fullProvider())
-        let bypass = try #require(audit.findings.first { $0.kind == .bypassPermissions })
+        // Changed: the fixture sets bypass mode in a project file, which Claude
+        // Code ignores, so the critical case is now set in the user's own file.
+        let audit = F.audit(provider: try F.fullProvider { builder in
+            builder.addFile(
+                at: F.home.appendingPathComponent(".claude/settings.json"),
+                data: Data(#"{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}"#.utf8)
+            )
+        })
+        let bypass = try #require(audit.findings.first { $0.kind == .bypassPermissions && $0.severity == .critical })
         #expect(bypass.severity == .critical)
         #expect(bypass.title == "Your agent can run any command without asking")
         let codex = try #require(audit.findings.first { $0.kind == .codexFullAccess })

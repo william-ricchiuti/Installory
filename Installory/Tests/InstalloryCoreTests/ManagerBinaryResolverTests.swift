@@ -41,6 +41,20 @@ struct ManagerBinaryResolverTests {
         #expect(ManagerBinaryResolver.npm(forQualifier: "/lib/node_modules") == "npm")
     }
 
+    // MARK: - brew
+
+    @Test("brew comes from the Homebrew that holds the package")
+    func brewFollowsInstallPath() {
+        func brew(_ path: String?) -> String {
+            ManagerBinaryResolver.brew(forInstallPath: path.map { URL(fileURLWithPath: $0) })
+        }
+        #expect(brew("/opt/homebrew/Cellar/jq/1.7") == "/opt/homebrew/bin/brew")
+        #expect(brew("/usr/local/Cellar/jq/1.7") == "/usr/local/bin/brew")
+        #expect(brew("/usr/local/Caskroom/iina/1.3") == "/usr/local/bin/brew")
+        #expect(brew("/Users/w/homebrew/Cellar/jq/1.7") == "brew")
+        #expect(brew(nil) == "brew")
+    }
+
     // MARK: - gem
 
     @Test("gem resolves the client colocated with an rbenv specifications dir")
@@ -49,21 +63,21 @@ struct ManagerBinaryResolverTests {
             forQualifier: "/Users/w/.rbenv/versions/3.2.2/lib/ruby/gems/3.2.0/specifications"
         )
         #expect(gem.binary == "/Users/w/.rbenv/versions/3.2.2/bin/gem")
-        #expect(gem.installDir == nil)
+        #expect(gem.installDir == "/Users/w/.rbenv/versions/3.2.2/lib/ruby/gems/3.2.0")
     }
 
     @Test("gem resolves the client colocated with a Homebrew specifications dir")
     func gemResolvesHomebrewPrefix() {
         let gem = ManagerBinaryResolver.gem(forQualifier: "/opt/homebrew/lib/ruby/gems/3.3.0/specifications")
-        #expect(gem.binary == "/opt/homebrew/bin/gem")
-        #expect(gem.installDir == nil)
+        #expect(gem.binary == "/opt/homebrew/opt/ruby@3.3/bin/gem")
+        #expect(gem.installDir == "/opt/homebrew/lib/ruby/gems/3.3.0")
     }
 
     @Test("gem handles a specifications dir directly under gems")
     func gemResolvesPrefixWithoutApiVersionDir() {
         let gem = ManagerBinaryResolver.gem(forQualifier: "/usr/local/lib/ruby/gems/specifications")
         #expect(gem.binary == "/usr/local/bin/gem")
-        #expect(gem.installDir == nil)
+        #expect(gem.installDir == "/usr/local/lib/ruby/gems")
     }
 
     @Test("gem scopes with --install-dir when no colocated client exists (system Ruby)")

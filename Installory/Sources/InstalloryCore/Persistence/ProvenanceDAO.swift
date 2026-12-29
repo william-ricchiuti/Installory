@@ -75,10 +75,26 @@ public actor ProvenanceDAO {
     /// Removes all rows from `provenance_evidence` and the per-file session-log
     /// cache (`provenance_file_cache`) in one transaction, so "Clear History"
     /// leaves no extracted install records behind.
+    ///
+    /// The change is then moved out of SQLite's journal into the main file,
+    /// so the erased text can't be read from either (see ``Database``).
     public func deleteAll() throws {
         try database.pool.write { db in
             try db.execute(sql: "DELETE FROM provenance_evidence")
             try db.execute(sql: "DELETE FROM provenance_file_cache")
+        }
+        // The rows are gone either way; a busy reader only delays the clean-up.
+        try? database.emptyJournal()
+    }
+
+    /// True while any install history is stored, so the app can offer to clear
+    /// it even when collection is turned off.
+    public func hasStoredHistory() throws -> Bool {
+        try database.pool.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM provenance_evidence)
+                    OR EXISTS (SELECT 1 FROM provenance_file_cache)
+                """) ?? false
         }
     }
 }

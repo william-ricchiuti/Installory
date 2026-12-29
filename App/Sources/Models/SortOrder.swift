@@ -140,7 +140,7 @@ final class InventoryDerivedCache {
     private var cachedIndex: (generation: Int, value: InventoryIndex)?
     private var cachedDuplicateGroups: (generation: Int, value: [DuplicateGroup])?
     private var cachedMultiLocationGroups: (generation: Int, value: [MultiLocationGroup])?
-    private var cachedOrphans: (generation: Int, value: [Package])?
+    private var cachedOrphans: (generation: Int, uses: ProgramsInUse, value: [Package])?
     private var cachedDiskUsageSummary: (generation: Int, value: DiskUsageSummary)?
     private var cachedAI: (
         inventoryGeneration: Int,
@@ -154,9 +154,10 @@ final class InventoryDerivedCache {
     )?
     private var cachedAgentStackAnalysis: (generation: Int, value: AgentStackAnalysis)?
     private var cachedReverseDependencyIndex: (generation: Int, value: ReverseDependencyIndex)?
-    private var cachedRemovalSafety: (generation: Int, value: [String: RemovalSafetyVerdict])?
+    private var cachedRemovalSafety: (generation: Int, uses: ProgramsInUse, value: [String: RemovalSafetyVerdict])?
     private var cachedFreeUpSpace: (
         generation: Int,
+        uses: ProgramsInUse,
         limit: Int,
         excludedIDs: Set<String>,
         value: FreeUpSpaceBundle
@@ -240,13 +241,18 @@ final class InventoryDerivedCache {
         return value
     }
 
-    func orphanedPackages(for packages: [Package]) -> [Package] {
-        if let cachedOrphans, cachedOrphans.generation == inventoryGeneration {
+    /// `uses` is what the user's AI tools run. It is part of the cache key here
+    /// and in the two functions below, so a new AI setup check is picked up
+    /// without a new inventory.
+    func orphanedPackages(for packages: [Package], programsInUse uses: ProgramsInUse) -> [Package] {
+        if let cachedOrphans,
+           cachedOrphans.generation == inventoryGeneration,
+           cachedOrphans.uses == uses {
             return cachedOrphans.value
         }
         computationCounts.orphanedPackages += 1
-        let value = packages.orphanedPackages()
-        cachedOrphans = (inventoryGeneration, value)
+        let value = packages.orphanedPackages(programsInUse: uses)
+        cachedOrphans = (inventoryGeneration, uses, value)
         return value
     }
 
@@ -272,23 +278,29 @@ final class InventoryDerivedCache {
         return value
     }
 
-    func removalSafety(for packages: [Package]) -> [String: RemovalSafetyVerdict] {
-        if let cachedRemovalSafety, cachedRemovalSafety.generation == inventoryGeneration {
+    func removalSafety(
+        for packages: [Package],
+        programsInUse uses: ProgramsInUse
+    ) -> [String: RemovalSafetyVerdict] {
+        if let cachedRemovalSafety,
+           cachedRemovalSafety.generation == inventoryGeneration,
+           cachedRemovalSafety.uses == uses {
             return cachedRemovalSafety.value
         }
         computationCounts.removalSafety += 1
         let reverseIndex = reverseDependencyIndex(for: packages)
-        let orphanedIDs = Set(orphanedPackages(for: packages).map(\.id))
+        let orphanedIDs = Set(orphanedPackages(for: packages, programsInUse: uses).map(\.id))
         var value: [String: RemovalSafetyVerdict] = [:]
         value.reserveCapacity(packages.count)
         for package in packages {
             value[package.id] = RemovalSafetyAnalysis.verdict(
                 for: package,
                 reverseDependencyIndex: reverseIndex,
-                orphanedIDs: orphanedIDs
+                orphanedIDs: orphanedIDs,
+                programsInUse: uses
             )
         }
-        cachedRemovalSafety = (inventoryGeneration, value)
+        cachedRemovalSafety = (inventoryGeneration, uses, value)
         return value
     }
 
@@ -297,11 +309,13 @@ final class InventoryDerivedCache {
     /// unhiding a package recomputes the bundle without a new inventory generation.
     func freeUpSpaceBundle(
         for packages: [Package],
+        programsInUse uses: ProgramsInUse,
         excludingPackageIDs excludedIDs: Set<String> = [],
         limit: Int = 5
     ) -> FreeUpSpaceBundle {
         if let cachedFreeUpSpace,
            cachedFreeUpSpace.generation == inventoryGeneration,
+           cachedFreeUpSpace.uses == uses,
            cachedFreeUpSpace.limit == limit,
            cachedFreeUpSpace.excludedIDs == excludedIDs {
             return cachedFreeUpSpace.value
@@ -312,11 +326,12 @@ final class InventoryDerivedCache {
             packages: packages,
             now: Date(),
             reverseDependencyIndex: reverseIndex,
-            orphanedIDs: Set(orphanedPackages(for: packages).map(\.id)),
+            programsInUse: uses,
+            orphanedIDs: Set(orphanedPackages(for: packages, programsInUse: uses).map(\.id)),
             excludingPackageIDs: excludedIDs,
             limit: limit
         )
-        cachedFreeUpSpace = (inventoryGeneration, limit, excludedIDs, value)
+        cachedFreeUpSpace = (inventoryGeneration, uses, limit, excludedIDs, value)
         return value
     }
 

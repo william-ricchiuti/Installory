@@ -51,7 +51,7 @@ public struct AgentAttribution: Sendable, Equatable {
     public let firstUserMessage: String?
     /// When the install command ran, if known.
     public let timestamp: Date?
-    /// The exact shell command the agent ran.
+    /// The install command the agent ran, without the rest of its command line.
     public let command: String
 
     /// User-facing agent name, e.g. "Claude Code", "Codex", "opencode".
@@ -105,10 +105,19 @@ extension ProvenanceEvidence {
         return result
     }
 
-    /// The primary agent session that installed this package, or nil when no
-    /// agent context was recorded. Uses the same precedence as
-    /// ``agentAttributions`` (Claude Code, Codex, opencode).
+    /// The agent session that installed this package, or nil when no agent
+    /// context was recorded. When older evidence holds several, the one whose
+    /// command ran closest before the install wins; otherwise the order of
+    /// ``agentAttributions`` decides.
     public var agentAttribution: AgentAttribution? {
-        agentAttributions.first
+        let all = agentAttributions
+        guard all.count > 1 else { return all.first }
+        var best: (distance: TimeInterval, attribution: AgentAttribution)?
+        for attribution in all {
+            guard let distance = InstallMatchRules.distance(command: attribution.timestamp, install: fsInstallTime),
+                  best == nil || distance < best!.distance else { continue }
+            best = (distance, attribution)
+        }
+        return best?.attribution ?? all.first
     }
 }

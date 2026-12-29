@@ -174,12 +174,18 @@ enum AISetupPresentation {
         case .claudeCode:
             guard let mode = profile.defaultMode else { return nil }
             switch mode.lowercased() {
-            case "default":
+            case "default", "manual":
                 return ("Asks before editing files or running commands", false)
             case "acceptedits":
-                return ("Edits files without asking; asks before running commands", false)
+                return ("Edits files without asking, and runs a few file commands such as rm and mv in the project", false)
             case "plan":
                 return ("Plans first and changes nothing until you approve", false)
+            case "auto":
+                return ("A second AI check decides what runs without asking you", false)
+            case "bypasspermissions" where profile.scope.kind != .user:
+                return ("Asks for bypass mode; current Claude Code ignores this here", false)
+            case "bypasspermissions" where profile.bypassPermissionsDisabled:
+                return ("Asks for bypass mode, but this file also turns that mode off", false)
             case "bypasspermissions":
                 return ("Never asks \u{2014} runs any command and edits any file on its own", true)
             case "dontask":
@@ -345,7 +351,8 @@ enum AISetupSandboxAdjustment {
                 explanation: finding.explanation + uncertaintyNote,
                 suggestedFix: finding.suggestedFix,
                 affectedServers: finding.affectedServers,
-                affectedFiles: finding.affectedFiles
+                affectedFiles: finding.affectedFiles,
+                settingsSecrets: finding.settingsSecrets
             )
         }
         // Stable re-sort: most severe first, original order within a severity.

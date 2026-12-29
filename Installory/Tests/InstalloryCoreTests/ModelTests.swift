@@ -161,6 +161,18 @@ struct DemoDataTests {
         #expect(uvPackage.installPath?.path == uvPackage.qualifier)
         #expect(uvPackage.artifactPaths == ["/Users/demo/.local/bin/ruff"])
     }
+
+    @Test("sample data uses real formula names, so no runtime is shown as safe to remove")
+    func demoRuntimes() {
+        let packages = DemoData.packages()
+        let index = ReverseDependencyIndex(packages: packages)
+        let orphans = Set(packages.orphanedPackages().map(\.id))
+        let runtimes = packages.filter { $0.manager == .brew && ["python", "node", "ruby", "openssl"].contains($0.name.prefix { $0 != "@" }.lowercased()) }
+        #expect(runtimes.contains { $0.name == "python@3.12" })
+        for package in runtimes {
+            #expect(RemovalSafetyAnalysis.verdict(for: package, reverseDependencyIndex: index, orphanedIDs: orphans).safety != .safe, "\(package.name)")
+        }
+    }
 }
 
 // MARK: - ProvenanceEvidence

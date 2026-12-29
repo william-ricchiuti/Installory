@@ -20,7 +20,7 @@ struct PackageManagerEnvironmentTests {
         #expect(environment.gemHome(fallback: fallback).path == "/Volumes/Dev/gems")
         #expect(environment.pyenvRoot(fallback: fallback).path == "/Volumes/Dev/pyenv")
         #expect(environment.nvmDirectory(fallback: fallback).path == "/Volumes/Dev/nvm")
-        #expect(environment.pipxHome(fallback: fallback).path == "/Volumes/Dev/pipx")
+        #expect(environment.pipxHomes(homeDirectory: fallback).map(\.path) == ["/Volumes/Dev/pipx"])
     }
 
     @Test("CORE-08: absent and invalid overrides preserve default roots")
@@ -37,7 +37,7 @@ struct PackageManagerEnvironmentTests {
         #expect(environment.gemHome(fallback: fallback) == fallback)
         #expect(environment.pyenvRoot(fallback: fallback) == fallback)
         #expect(environment.nvmDirectory(fallback: fallback) == fallback)
-        #expect(environment.pipxHome(fallback: fallback) == fallback)
+        #expect(environment.pipxHomes(homeDirectory: fallback).first == fallback.appendingPathComponent(".local/pipx"))
         #expect(PackageManagerEnvironment.empty.cargoHome(fallback: fallback) == fallback)
     }
 }

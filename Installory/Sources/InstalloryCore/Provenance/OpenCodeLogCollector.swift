@@ -27,21 +27,27 @@ public struct OpenCodeLogCollector: Sendable {
     /// Reads bash tool invocations from the opencode database and returns every
     /// install command found, with session context attached.
     public func collect() -> [InstalledByOpenCode] {
-        guard !Task.isCancelled,
-              FileManager.default.fileExists(atPath: databasePath.path) else { return [] }
+        collectWithReport().records
+    }
+
+    /// Like ``collect()`` and also says whether the database could be read.
+    public func collectWithReport() -> (records: [InstalledByOpenCode], report: ProvenanceCollectionReport) {
+        var report = ProvenanceCollectionReport()
+        guard !Task.isCancelled else {
+            report.stopReason = .cancelled
+            return ([], report)
+        }
+        guard FileManager.default.fileExists(atPath: databasePath.path) else { return ([], report) }
+        report.filesVisited = 1
 
         var configuration = Configuration()
         configuration.readonly = true
-
-        guard let queue = try? DatabaseQueue(
-            path: databasePath.path,
-            configuration: configuration
-        ) else { return [] }
-
         var results: [InstalledByOpenCode] = []
         do {
+            let queue = try DatabaseQueue(path: databasePath.path, configuration: configuration)
             try queue.read { db in
-                let rows = try Row.fetchAll(db, sql: """
+                // One row at a time: a row holds the command's whole output.
+                let rows = try Row.fetchCursor(db, sql: """
                     SELECT p.session_id, p.time_created, p.data,
                            s.directory, s.title
                     FROM part p
@@ -50,15 +56,27 @@ public struct OpenCodeLogCollector: Sendable {
                     ORDER BY p.time_created DESC
                     LIMIT ?
                     """, arguments: [maximumOpenCodePartRows])
-                for row in rows {
-                    guard !Task.isCancelled, results.count < maximumOpenCodeInstallRecords else { break }
+                var rowCount = 0
+                while let row = try rows.next() {
+                    if Task.isCancelled {
+                        report.stopReason = .cancelled
+                        return
+                    }
+                    guard results.count < maximumOpenCodeInstallRecords else { break }
+                    rowCount += 1
                     results.append(contentsOf: record(from: row))
                 }
+                if rowCount >= maximumOpenCodePartRows || results.count >= maximumOpenCodeInstallRecords {
+                    report.stopReason = .recordLimit
+                } else {
+                    report.coveredSessionIds = try String.fetchSet(db, sql: "SELECT id FROM session")
+                }
             }
+            report.filesParsed = 1
         } catch {
-            return []
+            report.filesNotFullyRead = 1
         }
-        return results
+        return (results, report)
     }
 
     // MARK: - Per-row parsing
@@ -74,20 +92,31 @@ public struct OpenCodeLogCollector: Sendable {
               let command = input["command"] as? String,
               !command.isEmpty else { return [] }
 
-        let detections = detector.detect(command)
-        guard !detections.isEmpty else { return [] }
+        var failure: CallFailure?
+        if state["status"] as? String == "error" {
+            failure = .didNotRun
+        } else if let metadata = state["metadata"] as? [String: Any],
+                  let exitCode = metadata["exit"] as? Int, exitCode != 0 {
+            failure = .endedWithError
+        }
 
-        let context = ProvenanceEvidence.OpenCodeContext(
-            sessionId: row["session_id"] as? String ?? "",
-            projectPath: row["directory"] as? String ?? "",
-            sessionSummary: row["title"] as? String,
-            firstUserMessage: nil,
-            bashInvocation: command,
-            timestamp: opencodeTimestamp(from: row)
-        )
-
-        return detections.map {
-            InstalledByOpenCode(packageName: $0.name, manager: $0.manager, context: context)
+        return detector.detectInstallations(command).filter { detection in
+            failure?.meansNotInstalled(isFollowed: detection.isFollowed) != true
+        }.map { detection in
+            var record = InstalledByOpenCode(
+                packageName: detection.name,
+                manager: detection.manager,
+                context: ProvenanceEvidence.OpenCodeContext(
+                    sessionId: row["session_id"] as? String ?? "",
+                    projectPath: row["directory"] as? String ?? "",
+                    sessionSummary: row["title"] as? String,
+                    firstUserMessage: nil,
+                    bashInvocation: detection.command,
+                    timestamp: opencodeTimestamp(from: row)
+                )
+            )
+            record.qualifierHints = [detection.qualifierHint]
+            return record
         }
     }
 
@@ -108,6 +137,8 @@ public struct InstalledByOpenCode: Sendable, Equatable {
     public let packageName: String
     public let manager: PackageManager
     public let context: ProvenanceEvidence.OpenCodeContext
+    /// Scope hints from the original command line, which isn't kept.
+    var qualifierHints: Set<InstallQualifierHint?>? = nil
 
     public init(
         packageName: String,

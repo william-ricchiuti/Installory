@@ -61,20 +61,36 @@ struct BoundedDirectorySizer {
 
     private let directoryAccess: any DirectoryAccessProvider
     private let limits: DirectorySizeLimits
+    private let skipping: @Sendable (URL) -> Bool
     private let clock: ContinuousClock
     private let scanStartedAt: ContinuousClock.Instant
     private var scanEntries = 0
     private var scanBytes: Int64 = 0
 
+    /// - Parameter skipping: folders and files inside a measured tree that are
+    ///   never looked at. Their bytes are left out of the total.
     init(
         directoryAccess: any DirectoryAccessProvider,
-        limits: DirectorySizeLimits = .default
+        limits: DirectorySizeLimits = .default,
+        skipping: @escaping @Sendable (URL) -> Bool = { _ in false }
     ) {
         self.directoryAccess = directoryAccess
         self.limits = limits
+        self.skipping = skipping
         let clock = ContinuousClock()
         self.clock = clock
         self.scanStartedAt = clock.now
+    }
+
+    /// True once this scan's share of time or files is used up, so every
+    /// further measurement would come back empty. Callers can then skip the
+    /// work that only prepares one.
+    var isSpent: Bool {
+        scanEntries >= limits.maxEntriesPerScan || isOutOfTime
+    }
+
+    private var isOutOfTime: Bool {
+        scanStartedAt.duration(to: clock.now) >= limits.maxDurationPerScan
     }
 
     mutating func measure(
@@ -86,14 +102,16 @@ struct BoundedDirectorySizer {
             let resolvedBoundary = directoryAccess
                 .resolvingSymlinks(at: allowedRoot.standardizedFileURL)
                 .standardizedFileURL
+            var resolvedFolders: [String: URL] = [:]
             for root in roots {
                 try Task.checkCancellation()
-                let resolvedRoot = directoryAccess
-                    .resolvingSymlinks(at: root.url.standardizedFileURL)
-                    .standardizedFileURL
+                let resolvedRoot = resolvedLocation(of: root, folders: &resolvedFolders)
                 guard Self.isContained(resolvedRoot, in: resolvedBoundary) else {
                     return .incomplete(.unsafeRoot)
                 }
+                // Following links costs time too, and a Python package can
+                // list tens of thousands of files.
+                if isOutOfTime { return .incomplete(.scanTimeLimit) }
             }
         }
         let measurementStartedAt = clock.now
@@ -127,9 +145,12 @@ struct BoundedDirectorySizer {
             let metadata: FileSystemItemMetadata
             do {
                 metadata = try directoryAccess.metadata(at: url)
-            } catch let error as CocoaError where error.code == .fileNoSuchFile {
-                if case .file = item.rootKind { continue }
-                return .incomplete(.unreadable)
+            } catch where isMissingItem(error) {
+                // A listed file can be gone by the time it's measured (a tool
+                // that is running rewrites its own files). It takes no space.
+                // A tree whose top folder is missing has no known size.
+                if case .tree = item.rootKind { return .incomplete(.unreadable) }
+                continue
             } catch {
                 return .incomplete(.unreadable)
             }
@@ -167,6 +188,8 @@ struct BoundedDirectorySizer {
                 let children: [URL]
                 do {
                     children = try directoryAccess.contentsOfDirectory(at: url)
+                } catch where item.rootKind == nil && isMissingItem(error) {
+                    continue
                 } catch {
                     return .incomplete(.unreadable)
                 }
@@ -177,6 +200,7 @@ struct BoundedDirectorySizer {
                     return .incomplete(reason)
                 }
                 pending.append(contentsOf: children
+                    .filter { !skipping($0) }
                     .sorted { $0.standardizedFileURL.path > $1.standardizedFileURL.path }
                     .map { PendingItem(url: $0, rootKind: nil) })
 
@@ -200,18 +224,29 @@ struct BoundedDirectorySizer {
         measurementEntries: Int
     ) async throws -> DirectorySizeIncompleteReason? {
         try Task.checkCancellation()
-        let now = clock.now
-        if measurementStartedAt.duration(to: now) >= limits.maxDurationPerMeasurement {
+        if measurementStartedAt.duration(to: clock.now) >= limits.maxDurationPerMeasurement {
             return .timeLimit
         }
-        if scanStartedAt.duration(to: now) >= limits.maxDurationPerScan {
-            return .scanTimeLimit
-        }
+        if isOutOfTime { return .scanTimeLimit }
         if measurementEntries.isMultiple(of: 32) {
             await Task.yield()
             try Task.checkCancellation()
         }
         return nil
+    }
+
+    /// Where `root` really is. A listed file that is itself a link is refused
+    /// when it's measured, so only the folders above it matter here, and a
+    /// package's files share a few of those.
+    private func resolvedLocation(of root: SizeRoot, folders: inout [String: URL]) -> URL {
+        let url = root.url.standardizedFileURL
+        guard case .file = root else {
+            return directoryAccess.resolvingSymlinks(at: url).standardizedFileURL
+        }
+        let folder = url.deletingLastPathComponent()
+        let resolved = folders[folder.path] ?? directoryAccess.resolvingSymlinks(at: folder)
+        folders[folder.path] = resolved
+        return resolved.appendingPathComponent(url.lastPathComponent).standardizedFileURL
     }
 
     private func addingWithoutOverflow(_ lhs: Int64, _ rhs: Int64) -> Int64? {

@@ -12,6 +12,15 @@ struct CleanupSelectionFooter: View {
             VStack(spacing: 0) {
                 Divider()
                 if coordinator.isCleanupMode {
+                    if let notice = coordinator.cleanupSelectionNotice {
+                        Label(notice, systemImage: "info.circle")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                            .background(.bar)
+                    }
                     cleanupModeBar
                 } else {
                     selectForCleanupBar
@@ -74,7 +83,10 @@ struct CleanupSelectionFooter: View {
     private var removalStrategyBinding: Binding<RemovalStrategy> {
         Binding(
             get: { coordinator.removalStrategy },
-            set: { coordinator.removalStrategy = $0 }
+            set: { newValue in
+                coordinator.removalStrategy = newValue
+                coordinator.persistSettings()
+            }
         )
     }
 
@@ -105,7 +117,9 @@ struct CleanupSelectionToggle: View {
     @ViewBuilder
     var body: some View {
         if coordinator.isCleanupMode {
-            if package.isRemovalScriptEligible(strategy: coordinator.removalStrategy) {
+            // Hidden packages never go into a script, so don't let one be ticked.
+            if package.isRemovalScriptEligible(strategy: coordinator.removalStrategy),
+               !coordinator.isHidden(package.id) {
                 Button {
                     if coordinator.selectedForCleanup.contains(package.id) {
                         coordinator.selectedForCleanup.remove(package.id)
@@ -145,7 +159,10 @@ struct CleanupSelectionToggle: View {
     }
 
     private var ineligibleDescription: String {
-        CleanupSelectionToggle.ineligibleDescription(
+        if coordinator.isHidden(package.id) {
+            return "\(package.name) is hidden. Unhide it to include it"
+        }
+        return CleanupSelectionToggle.ineligibleDescription(
             for: package,
             strategy: coordinator.removalStrategy
         )
@@ -154,7 +171,7 @@ struct CleanupSelectionToggle: View {
     /// Tooltip / VoiceOver text for a row that can't be selected under `strategy`.
     static func ineligibleDescription(for package: Package, strategy: RemovalStrategy) -> String {
         if package.isReadOnly {
-            return "\(package.name) is a read-only system package and cannot be removed"
+            return PackageOwnerCopy.readOnlyTooltip(for: package)
         }
         if package.manager == .mas {
             return "\(package.name) must be removed manually from Applications"

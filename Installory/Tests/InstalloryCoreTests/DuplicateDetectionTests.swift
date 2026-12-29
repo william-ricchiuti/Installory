@@ -159,6 +159,23 @@ struct MultiLocationInstallTests {
         #expect(groups[0].manager == .pip)
     }
 
+    @Test("Libraries in project environments are not reported as several places")
+    func projectEnvironmentsLeftOut() {
+        let projects = [
+            pkg("certifi", manager: .pip, qualifier: "/Users/x/Code/a/.venv/bin/python3"),
+            pkg("certifi", manager: .pip, qualifier: "/Users/x/Code/b/venv/bin/python3"),
+        ]
+        #expect(projects.multiLocationInstalls().isEmpty)
+        let shared = [
+            pkg("certifi", manager: .pip, qualifier: "/usr/bin/python3"),
+            pkg("certifi", manager: .pip, qualifier: "/opt/homebrew/bin/python3.13"),
+        ]
+        #expect((projects + shared).multiLocationInstalls().map(\.packages.count) == [2])
+        // Only Python has these folders; a gem root that happens to be called this still counts.
+        let gems = [pkg("rake", manager: .gem, qualifier: "/r/venv/a"), pkg("rake", manager: .gem, qualifier: "/r/venv/b")]
+        #expect(gems.multiLocationInstalls().count == 1)
+    }
+
     @Test("Single-qualifier package → no multi-location group")
     func singleQualifierNoGroup() {
         let packages = [

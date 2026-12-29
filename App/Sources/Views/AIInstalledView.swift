@@ -130,6 +130,18 @@ struct AIInstalledView: View {
             } description: {
                 Text("Install history is on, but Installory can\u{2019}t read your home folder yet. Allow it under Install History in Settings \u{2192} Privacy.")
             }
+        } else if analysisEmptyState == .noResults, coordinator.isCollectingInstallHistory {
+            ContentUnavailableView {
+                Label("Reading Install History", systemImage: "arrow.triangle.2.circlepath")
+            } description: {
+                Text("Installory is still reading your install history. This list updates when it finishes.")
+            }
+        } else if analysisEmptyState == .noResults, coordinator.installHistoryNotReadYet {
+            ContentUnavailableView {
+                Label("Install History Not Read Yet", systemImage: "clock.arrow.circlepath")
+            } description: {
+                Text("Refresh to read your install history and find packages your AI agents installed.")
+            }
         } else {
             AnalysisEmptyStateView(
                 state: analysisEmptyState,
@@ -209,7 +221,7 @@ private struct AIInstalledPackageRow: View {
             if let ts = ctx.timestamp {
                 Text(ts, style: .date)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -226,7 +238,7 @@ struct AIBadge: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(Color.purple.opacity(0.15))
-            .foregroundStyle(Color.purple)
+            .foregroundStyle(.primary)
             .clipShape(Capsule())
             .accessibilityLabel("Evidence of an AI-assisted install")
             .accessibilityAddTraits(.isStaticText)

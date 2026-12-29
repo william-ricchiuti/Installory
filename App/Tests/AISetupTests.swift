@@ -117,6 +117,18 @@ struct AISetupTests {
         let edits = PermissionProfile(tool: .claudeCode, scope: .user, configFile: file, defaultMode: "acceptEdits")
         #expect(AISetupPresentation.modeDescription(edits)?.isRisky == false)
         #expect(AISetupPresentation.modeDescription(PermissionProfile(tool: .claudeCode, scope: .user, configFile: file)) == nil)
+        func claude(_ mode: String, scope: AgentConfigScope = .user) -> (text: String, isRisky: Bool)? {
+            AISetupPresentation.modeDescription(
+                PermissionProfile(tool: .claudeCode, scope: scope, configFile: file, defaultMode: mode)
+            )
+        }
+        // Accept-edits mode also runs a few file commands, so don't say it asks for all of them.
+        #expect(claude("acceptEdits")?.text.contains("rm and mv") == true)
+        #expect(claude("manual")?.text == claude("default")?.text)
+        #expect(claude("auto")?.text == "A second AI check decides what runs without asking you")
+        // Claude Code ignores bypass mode in a project's files.
+        let project = AgentConfigScope.project(home.appendingPathComponent("Projects/a"))
+        #expect(claude("bypassPermissions", scope: project)?.isRisky == false)
         let codex = PermissionProfile(
             tool: .codex, scope: .user, configFile: file,
             approvalPolicy: "never", sandboxMode: "danger-full-access"

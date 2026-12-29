@@ -172,6 +172,87 @@ struct HomeCheckupTests {
         #expect(coordinator.inventoryDerivedComputationCounts.freeUpSpaceBundle == before + 1)
     }
 
+    // MARK: - What the AI tools run
+
+    @Test("A package that an MCP server starts is never unused, fine to remove or offered for cleanup")
+    func programsInUseReachEveryVerdict() {
+        let jq = makePackage(id: "brew::jq", manager: .brew, name: "jq", sizeBytes: 9_000)
+        let server = MCPServerEntry(
+            name: "notes", client: .claudeCode, scope: .user, transport: .stdio,
+            command: "jq", args: [], maskedEnv: [], urlHost: nil,
+            configFile: URL(fileURLWithPath: "/Users/demo/.claude.json"), enabled: true
+        )
+        let uses = ProgramsInUse(servers: [server])
+        let cache = InventoryDerivedCache()
+
+        #expect(cache.orphanedPackages(for: [jq], programsInUse: .none).count == 1)
+        #expect(cache.removalSafety(for: [jq], programsInUse: .none)[jq.id]?.safety == .safe)
+        #expect(cache.freeUpSpaceBundle(for: [jq], programsInUse: .none).candidates.count == 1)
+
+        // Same inventory, new AI setup check: no result may be left over.
+        #expect(cache.orphanedPackages(for: [jq], programsInUse: uses).isEmpty)
+        let verdict = cache.removalSafety(for: [jq], programsInUse: uses)[jq.id]
+        #expect(verdict?.safety == .caution)
+        #expect(verdict?.reasons.first?.contains("notes") == true)
+        #expect(cache.freeUpSpaceBundle(for: [jq], programsInUse: uses).isEmpty)
+
+        // And it is worked out once per check.
+        let counts = cache.computationCounts
+        _ = cache.orphanedPackages(for: [jq], programsInUse: uses)
+        _ = cache.removalSafety(for: [jq], programsInUse: uses)
+        _ = cache.freeUpSpaceBundle(for: [jq], programsInUse: uses)
+        #expect(cache.computationCounts == counts)
+    }
+
+    @Test("The shown AI setup check decides which programs count as used")
+    func programsInUseFollowTheAudit() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = AppCoordinator(dataDirectoryOverride: directory)
+        #expect(coordinator.programsInUse == .none)
+        coordinator.enterDemoMode()
+        #expect(coordinator.programsInUse == ProgramsInUse(audit: coordinator.aiSetupAudit))
+        #expect(coordinator.programsInUse != .none)
+        for package in coordinator.packages where coordinator.programsInUse.reason(for: package) != nil {
+            #expect(coordinator.removalSafety(for: package).safety != .safe, "\(package.name)")
+            #expect(!coordinator.orphanedPackages.contains { $0.id == package.id }, "\(package.name)")
+        }
+        coordinator.exitDemoMode()
+        #expect(coordinator.programsInUse == .none)
+    }
+
+    @Test("Home counts every package that is fine to remove, not only the few it lists")
+    func checkupCountsAllSafePackages() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let packages = (1...7).map {
+            makePackage(id: "brew::tool\($0)", manager: .brew, name: "tool\($0)", sizeBytes: 9_000)
+        }
+        let coordinator = try await hydratedCoordinator(with: packages, in: directory)
+        coordinator.toggleHidden(packages[0].id)
+        let input = coordinator.checkupInput(pathComponents: [])
+        #expect(input.safeToRemoveCount == 5)
+        #expect(input.totalSafeToRemoveCount == 6)
+    }
+
+    @Test("Read-only rows name the program that looks after them")
+    func readOnlyOwners() {
+        func row(_ manager: PackageManager, _ qualifier: String?) -> Package {
+            Package(
+                id: "x", manager: manager, qualifier: qualifier, name: "typescript", version: "5",
+                installPath: nil, installedAt: nil, installedAtConfidence: .low, sizeBytes: nil,
+                isExplicit: true, isReadOnly: true, dependencies: [], lastSeen: Date(timeIntervalSince1970: 0)
+            )
+        }
+        let pnpm = PackageOwnerCopy.readOnlyRemovalText(for: row(.npm, "/Users/a/Library/pnpm/global/5/node_modules"))
+        #expect(pnpm.hasSuffix("pnpm remove -g typescript"))
+        let bun = PackageOwnerCopy.readOnlyRemovalText(for: row(.npm, "/Users/a/.bun/install/global/node_modules"))
+        #expect(bun.hasSuffix("bun remove -g typescript"))
+        #expect(PackageOwnerCopy.readOnlyRemovalText(for: row(.pip, "/opt/homebrew/bin/python3.13")).contains("Homebrew"))
+        #expect(PackageOwnerCopy.readOnlyRemovalText(for: row(.pip, "/usr/bin/python3")).contains("system package"))
+        #expect(PackageOwnerCopy.readOnlyRemovalText(for: row(.gem, "/Library/Ruby/Gems/2.6.0")).contains("system package"))
+    }
+
     // MARK: - Cleanup eligibility
 
     @Test("Cleanup selection follows the removal strategy")

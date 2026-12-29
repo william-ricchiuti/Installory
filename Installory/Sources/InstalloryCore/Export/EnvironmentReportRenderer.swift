@@ -20,12 +20,15 @@ public struct EnvironmentReportRenderer: Sendable {
     ///   - cleanupSignals:  If non-empty, a "Largest / Oldest" section is included.
     ///                      Defaults to `[]` so callers that don't have cleanup scores
     ///                      can omit the parameter.
+    ///   - homeDirectory:   Shown as `~`, so a shared report doesn't carry the
+    ///                      account name.
     public func render(
         packages: [Package],
         duplicateGroups: [DuplicateGroup],
         orphans: [Package],
         now: Date,
-        cleanupSignals: [CleanupScore] = []
+        cleanupSignals: [CleanupScore] = [],
+        homeDirectory: URL = UserHome.directory
     ) -> String {
         var lines: [String] = []
 
@@ -100,14 +103,14 @@ public struct EnvironmentReportRenderer: Sendable {
         // ── Section 6: Full Inventory ─────────────────────────────────────────
         lines.append("## Full Inventory")
         lines.append("")
-        appendInventoryTable(to: &lines, packages: packages, now: now)
+        appendInventoryTable(to: &lines, packages: packages, now: now, home: HomePathRedactor(homeDirectory: homeDirectory))
 
         return lines.joined(separator: "\n")
     }
 
     // MARK: - Full inventory table (replicated from InventoryExporter to keep now-injection clean)
 
-    private func appendInventoryTable(to lines: inout [String], packages: [Package], now: Date) {
+    private func appendInventoryTable(to lines: inout [String], packages: [Package], now: Date, home: HomePathRedactor) {
         // Summary counts by manager
         let grouped = Dictionary(grouping: packages, by: \.manager)
             .sorted { $0.key.rawValue < $1.key.rawValue }
@@ -137,7 +140,7 @@ public struct EnvironmentReportRenderer: Sendable {
                 } else {
                     installed = "\u{2014}"
                 }
-                let path = pkg.installPath?.path ?? "\u{2014}"
+                let path = pkg.installPath.map(home.display) ?? "\u{2014}"
                 lines.append("| \(mdCell(pkg.name)) | \(mdCell(pkg.version)) | \(installed) | \(mdCell(path)) |")
             }
             lines.append("")
@@ -146,15 +149,7 @@ public struct EnvironmentReportRenderer: Sendable {
 
     // MARK: - Markdown cell escaping
 
-    /// Escapes characters that would break a GitHub-flavoured Markdown pipe table.
-    ///
-    /// Escapes both `|` (column separator) and `` ` `` (backtick, avoids unintended
-    /// inline-code spans that can confuse renderers). Newlines are collapsed to spaces
-    /// so cells remain single-line.
     private func mdCell(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "|", with: "\\|")
-            .replacingOccurrences(of: "`", with: "\\`")
-            .replacingOccurrences(of: "\n", with: " ")
+        ExportText.markdownCell(text)
     }
 }

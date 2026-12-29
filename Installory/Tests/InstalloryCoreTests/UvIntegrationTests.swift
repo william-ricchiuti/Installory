@@ -280,7 +280,9 @@ struct UvIntegrationTests {
         #expect(script.contains("# === uv tools ==="))
         #expect(script.contains("# Manual review required: uv tool ruff 0.6.9"))
         #expect(activeLines(containing: "uv tool", in: script).isEmpty)
-        #expect(!script.contains("uv tool install"))
+        // The likely command is offered as a comment only: the receipt that would say
+        // where the tool came from is not in the snapshot.
+        #expect(script.contains("#   If it came from PyPI, this puts it back: uv tool install ruff==0.6.9"))
     }
 
     @Test("uv tool install detects only the primary persistent target after options")

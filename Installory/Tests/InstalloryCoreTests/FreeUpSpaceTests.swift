@@ -180,4 +180,12 @@ struct FreeUpSpaceTests {
         )
         #expect(withOrphans.candidates.map(\.package.id) == [a.id])
     }
+
+    @Test("The packages that free the most come first, not the oldest")
+    func biggestFirst() {
+        let big = testRow(.brew, "cmake", size: 78_000_000, ageDays: 60)
+        let old = testRow(.brew, "tiny", size: 1_900_000, ageDays: 300)
+        #expect(offeredNames([old, big]) == ["cmake", "tiny"])
+        #expect(offeredNames([old, big], limit: 1) == ["cmake"])
+    }
 }

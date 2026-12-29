@@ -100,12 +100,24 @@ public struct UvToolScanner: PackageScanner, Sendable {
     public func isAvailable() async -> Bool {
         guard !Task.isCancelled else { return false }
         let root = resolvedToolDirectory
+        if hasNoToolFolder(root) { return !Task.isCancelled }
         guard directoryAccess.fileExists(at: root),
               let metadata = try? directoryAccess.metadata(at: root),
               metadata.kind == .directory else {
             return false
         }
         return !Task.isCancelled
+    }
+
+    /// True when uv's own folder can be listed and has no tools folder in it.
+    /// uv deletes that folder along with the last tool, so this means "no
+    /// tools", not "can't tell", and the removed tool must leave the list.
+    private func hasNoToolFolder(_ root: URL) -> Bool {
+        guard !directoryAccess.fileExists(at: root),
+              let siblings = try? directoryAccess.contentsOfDirectory(
+                at: root.deletingLastPathComponent()
+              ) else { return false }
+        return !siblings.contains { $0.lastPathComponent == root.lastPathComponent }
     }
 
     public var unavailableReason: String {
@@ -115,6 +127,7 @@ public struct UvToolScanner: PackageScanner, Sendable {
     public func scan() async throws -> [Package] {
         try Task.checkCancellation()
         let root = resolvedToolDirectory
+        if hasNoToolFolder(root) { return [] }
         let rootChildren = try directoryAccess.contentsOfDirectory(at: root)
         try Task.checkCancellation()
         guard rootChildren.count <= limits.maximumToolRootEntries else {
@@ -128,31 +141,19 @@ public struct UvToolScanner: PackageScanner, Sendable {
         )
         var packages: [Package] = []
         var seenEnvironmentPaths: Set<String> = []
+        // A tool folder that can't be read (an interrupted install leaves one
+        // without a receipt) is left out, as uv itself does. The scan fails
+        // only when every tool did.
+        var firstFailure: (any Error)?
 
         for (index, child) in rootChildren
             .sorted(by: { $0.standardizedFileURL.path < $1.standardizedFileURL.path })
             .enumerated() {
             try await checkpoint(index)
             let candidate = child.standardizedFileURL
-            guard Self.isDirectChild(candidate, of: root) else {
-                throw UvToolScannerError.unsafePath(candidate)
-            }
             guard !candidate.lastPathComponent.hasPrefix(".tmp") else { continue }
-
-            let metadata = try directoryAccess.metadata(at: candidate)
-            try Task.checkCancellation()
-            switch metadata.kind {
-            case .regularFile, .other:
-                // uv may leave marker and lock files beside tool environments.
-                continue
-            case .symbolicLink:
-                throw UvToolScannerError.unsafePath(candidate)
-            case .directory:
-                let environment = try realDirectory(
-                    at: candidate,
-                    containedIn: root,
-                    directChildOf: root
-                )
+            do {
+                guard let environment = try toolEnvironment(at: candidate, in: root) else { continue }
                 guard seenEnvironmentPaths.insert(environment.path).inserted else {
                     throw UvToolScannerError.unsafePath(environment)
                 }
@@ -164,11 +165,34 @@ public struct UvToolScanner: PackageScanner, Sendable {
                         sizer: &sizer
                     )
                 )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                firstFailure = firstFailure ?? error
             }
         }
 
         try Task.checkCancellation()
+        if packages.isEmpty, let firstFailure { throw firstFailure }
         return packages
+    }
+
+    /// The tool environment at `candidate`, or nil for the marker and lock
+    /// files uv may leave beside its tools.
+    private func toolEnvironment(at candidate: URL, in root: URL) throws -> URL? {
+        guard Self.isDirectChild(candidate, of: root) else {
+            throw UvToolScannerError.unsafePath(candidate)
+        }
+        let metadata = try directoryAccess.metadata(at: candidate)
+        try Task.checkCancellation()
+        switch metadata.kind {
+        case .regularFile, .other:
+            return nil
+        case .symbolicLink:
+            throw UvToolScannerError.unsafePath(candidate)
+        case .directory:
+            return try realDirectory(at: candidate, containedIn: root, directChildOf: root)
+        }
     }
 
     private var resolvedToolDirectory: URL {
@@ -248,9 +272,10 @@ public struct UvToolScanner: PackageScanner, Sendable {
             sizeBytes: measuredSize,
             isExplicit: true,
             isReadOnly: false,
-            dependencies: selected.info.requiresDist.map(PythonRequirement.distributionName),
+            dependencies: PythonRequirement.requiredNames(from: selected.info.requiresDist),
             artifactPaths: artifactPaths.isEmpty ? nil : artifactPaths,
-            lastSeen: observationDate
+            lastSeen: observationDate,
+            summary: selected.info.summary
         )
     }
 
@@ -305,7 +330,10 @@ public struct UvToolScanner: PackageScanner, Sendable {
 
             for (entryIndex, entry) in entries.enumerated() {
                 try await checkpoint(entryIndex)
-                guard entry.lastPathComponent.hasSuffix(".dist-info") else { continue }
+                // Folder names start with the package name, so the tool's
+                // dependencies can be passed over without reading them.
+                guard entry.lastPathComponent.hasSuffix(".dist-info"),
+                      Self.mayBelong(entry.lastPathComponent, to: target) else { continue }
                 let distInfoDirectory = try realDirectory(
                     at: entry,
                     containedIn: root,
@@ -432,6 +460,17 @@ public struct UvToolScanner: PackageScanner, Sendable {
             await Task.yield()
             try Task.checkCancellation()
         }
+    }
+
+    /// True when a `<name>-<version>.dist-info` folder name starts with `target`.
+    /// The part after a `+` or `!` is left off: it is never part of the name.
+    private static func mayBelong(_ folderName: String, to target: String) -> Bool {
+        let start = folderName.prefix { $0 != "+" && $0 != "!" }
+        guard let normalized = normalizedDistributionName(String(start)) else {
+            // Can't tell from the folder name, so read it.
+            return true
+        }
+        return normalized.hasPrefix("\(target)-")
     }
 
     private static func normalizedDistributionName(_ rawName: String) -> String? {
