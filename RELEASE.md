@@ -9,7 +9,7 @@ that code changes before the release.
 
 ### What's New (draft, for App Store Connect)
 
-The App Store limit is 4,000 characters.
+1,150 characters; the App Store limit is 4,000.
 
 ---
 
@@ -33,7 +33,7 @@ If you ran a cleanup script from 1.6.1, scan again to see what is really gone.
 
 The description can only change together with a new version. Old and new text
 are in [docs/app-store-listing.md](docs/app-store-listing.md), section "Changes
-for 1.6.2". In short: "safe to remove" becomes "probably fine to remove",
+in 1.6.2". In short: "safe to remove" becomes "probably fine to remove",
 "plain-English description" becomes "short description", and Gemini CLI and
 Windsurf join the list of MCP servers.
 
@@ -45,17 +45,30 @@ Windsurf join the list of MCP servers.
 2. Reread the What's New text above. Remove any line that didn't make it.
 3. Done: version `1.6.2`, build `14` in `project.yml` and `App/Info.plist`
    (build 13 is used). Run `./scripts/regenerate-xcode.sh` after pulling.
-4. In a signed build with a real home folder: run a cleanup script and its restore
-   script on a package you don't need, once with a step that fails, and check that
-   the failure is listed.
+4. Done on 2026-12-29 in a locally signed, sandboxed 1.6.2 (14) build with a real
+   home folder, using two throwaway Homebrew packages: with one step made to fail,
+   the cleanup script and the restore script both ran the other step, listed the
+   failed one and exited 1; without a failure both ended with "Done."
 5. Check that the verdict wording is the same in the list, the detail page, Home,
    the copied prompts and VoiceOver.
-6. Retake the App Store screenshots with sample data. The current ones show the
-   old "safe" wording and an example Python package marked safe.
+6. Done on 2026-12-29: the five screenshots in `files/screenshots/app-store/` were
+   retaken with sample data and show the new wording.
 7. Paste the new description and What's New, then follow the release checklist
    used for 1.6.0 and 1.6.1 below.
 8. After it is live: update the website, tag the commit, publish the GitHub
    release, and move this section under "Shipped".
+
+### App Review note (1.6.2)
+
+The 1.6.0 and 1.6.1 note further down, with one paragraph added after the AI Setup
+paragraph (which no longer starts with "New in this version:"):
+
+New in 1.6.2: the AI Setup check also reads the settings of two more tools,
+Gemini CLI (`~/.gemini/settings.json`, `GEMINI.md`) and Windsurf
+(`~/.codeium/windsurf/mcp_config.json`, `.windsurfrules`), under the same rules
+as above. The user can also save a summary of their setup to a file and compare
+it with a file saved on another Mac; both files are chosen by the user in a Save
+or Open panel, and nothing is sent anywhere.
 
 ## Shipped: 1.6.1 (build 13, 2026-11-24)
 
