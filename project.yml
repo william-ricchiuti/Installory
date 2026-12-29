@@ -26,8 +26,8 @@ targets:
         CFBundleInfoDictionaryVersion: "6.0"
         CFBundleName: $(PRODUCT_NAME)
         CFBundlePackageType: APPL
-        CFBundleShortVersionString: "1.6.1"
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: "1.6.2"
+        CFBundleVersion: "14"
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.developer-tools
     entitlements:

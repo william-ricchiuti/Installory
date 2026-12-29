@@ -2,8 +2,8 @@
 
 ## DRAFT, not released: 1.6.2
 
-Status: **not released.** `project.yml` and `App/Info.plist` still say 1.6.1
-(13), and the App Store has 1.6.1. This section collects the text for the next
+Status: **not released.** `project.yml` and `App/Info.plist` say 1.6.2 (14) since
+2026-12-29; the App Store still has 1.6.1. This section collects the text for the next
 version. It was checked against the merged code on 2026-12-25; check it again if
 that code changes before the release.
 
@@ -43,8 +43,8 @@ Windsurf join the list of MCP servers.
    self-test on macOS, the locked GRDB check, the project file check), so expect
    to look at them.
 2. Reread the What's New text above. Remove any line that didn't make it.
-3. Pick the version and build number (build 13 is used), change them in
-   `project.yml` and `App/Info.plist`, and run `./scripts/regenerate-xcode.sh`.
+3. Done: version `1.6.2`, build `14` in `project.yml` and `App/Info.plist`
+   (build 13 is used). Run `./scripts/regenerate-xcode.sh` after pulling.
 4. In a signed build with a real home folder: run a cleanup script and its restore
    script on a package you don't need, once with a step that fails, and check that
    the failure is listed.
