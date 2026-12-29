@@ -1,13 +1,16 @@
 # Installory releases
 
-## DRAFT, not released: 1.6.2
+## Waiting for the App Store: 1.6.2 (build 14)
 
-Status: **not released.** `project.yml` and `App/Info.plist` say 1.6.2 (14) since
-2026-12-29; the App Store still has 1.6.1. This section collects the text for the next
+Status: **on GitHub, not yet on the App Store.** `project.yml` and `App/Info.plist`
+say 1.6.2 (14) since 2026-12-29, and the commit is tagged `v1.6.2` with a GitHub
+release from the same day. On 2026-12-29 the App Store still had 1.6.1. If App
+Review asks for a code change, the next build needs a new build number and the
+tag and release need to move to it. This section collects the text for the
 version. It was checked against the merged code on 2026-12-25; check it again if
 that code changes before the release.
 
-### What's New (draft, for App Store Connect)
+### What's New (for App Store Connect)
 
 1,150 characters; the App Store limit is 4,000.
 
@@ -55,8 +58,10 @@ Windsurf join the list of MCP servers.
    retaken with sample data and show the new wording.
 7. Paste the new description and What's New, then follow the release checklist
    used for 1.6.0 and 1.6.1 below.
-8. After it is live: update the website, tag the commit, publish the GitHub
-   release, and move this section under "Shipped".
+8. Done early on 2026-12-29: tag `v1.6.2` and the GitHub release. Its first line
+   says the version is on its way to the App Store.
+9. After it is live: change that first line of the GitHub release to say since
+   when, update the website, and move this section under "Shipped" with the date.
 
 ### App Review note (1.6.2)
 
